@@ -74,18 +74,33 @@
     if(chosen&&!entries.includes(chosen))entries.push(chosen);
     return `<option value="">暂不关联（原单未记录）</option>${entries.map(e=>`<option value="${esc(e.id)}" ${e.id===selected?'selected':''}>${e.date} · ${esc(e.note||e.category)} · 可收回 ¥${fmt(e.amount-(recovered.get(e.id)||0))}</option>`).join('')}`;
   }
+  let beforeRecovery=null;
   function refreshEntryExtras(){
-    const kind=$('#entry-kind').value,recovery=['refund','reimbursement'].includes(kind),type=$('#entry-form input[name="type"]:checked').value;
+    const kind=$('#entry-kind').value,recovery=['refund','reimbursement'].includes(kind);
+    const wasRecovery=!$('#entry-relation-area').hidden;
+    let type=$('#entry-form input[name="type"]:checked').value,category=$('#entry-category').value;
+    if(recovery&&!wasRecovery){
+      beforeRecovery={type,category,pending:$('#entry-pending').checked};
+    }else if(!recovery&&wasRecovery&&beforeRecovery){
+      ({type,category}=beforeRecovery);
+      $(`#entry-form input[value="${type}"]`).checked=true;
+      $('#entry-pending').checked=beforeRecovery.pending;
+      beforeRecovery=null;
+    }
     if(recovery){
       $('#entry-form input[value="income"]').checked=true;
       if(!$('#entry-related').options.length)$('#entry-related').innerHTML=recoveryOptions('',$('#entry-id').value);
+      const relatedId=$('#entry-related').value;
+      if(relatedId)category=book().entries.find(e=>e.id===relatedId)?.category||category;
     }
     $('#entry-form input[value="expense"]').disabled=recovery;
     $('#entry-relation-area').hidden=!recovery;
     $('#entry-pending-label').hidden=kind!=='normal'||type!=='expense';
     if(kind!=='normal'||type!=='expense')$('#entry-pending').checked=false;
+    return category;
   }
   function populateEntry(entry){
+    beforeRecovery=null;
     entrySearch.value='';
     $('#entry-kind').value=entry?.kind||'normal';$('#entry-pending').checked=Boolean(entry?.pendingReimbursement);
     const recovery=['refund','reimbursement'].includes(entry?.kind);
@@ -493,6 +508,16 @@
     row.categoryReason=reason;
     row.lowConfidence=false;
   }
+  function unlinkImport(row){
+    const e=row.entry,prior=ui.import.originals.get(e.relatedId);
+    if(prior&&prior.type==='expense'&&!prior.kind)e.category=prior.category;
+    delete e.relatedId;
+    delete row.relatedSearch;
+    delete row.relationWarning;
+    row.categoryReason='已解除关联，请核对分类';
+    row.lowConfidence=true;
+    row.selected=false;
+  }
   function batchCategory(index){
     const row=ui.import.rows[index],group=ui.import.merchants.get(merchantKey(row));
     if(!group||group.length<2)return;
@@ -560,11 +585,7 @@
     if(el.dataset.importCategory!==undefined)classify(row,el.value,'手动分类');
     if(el.dataset.importKind!==undefined){
       const previousType=categoryType(e);
-      if(!['refund','reimbursement'].includes(el.value)){
-        delete e.relatedId;
-        delete row.relatedSearch;
-        delete row.relationWarning;
-      }
+      if(!['refund','reimbursement'].includes(el.value)&&(e.relatedId||row.relationWarning))unlinkImport(row);
       if(['income','expense'].includes(el.value)){delete e.kind;e.type=el.value;}
       else{e.kind=el.value;e.type=el.value==='transfer'?'expense':'income';}
       if(e.kind||e.type!=='expense')delete e.pendingReimbursement;
@@ -583,14 +604,7 @@
       if(original){
         e.relatedId=el.value;
         classify(row,original.category,'沿用关联支出的分类');
-      }else{
-        const prior=ui.import.originals.get(e.relatedId);
-        if(prior&&prior.type==='expense'&&!prior.kind)e.category=prior.category;
-        delete e.relatedId;
-        row.categoryReason='已解除关联，请核对分类';
-        row.lowConfidence=true;
-        row.selected=false;
-      }
+      }else unlinkImport(row);
     }
     if(el.dataset.importAmount!==undefined){
       const wasSelected=row.selected;
@@ -701,7 +715,10 @@
 
   document.addEventListener('change',event=>{
     const el=event.target;
-    if(el.id==='entry-kind'){refreshEntryExtras();populateCategories($('#entry-form input[name="type"]:checked').value);}
+    if(el.id==='entry-kind'){
+      const category=refreshEntryExtras();
+      populateCategories($('#entry-form input[name="type"]:checked').value,category);
+    }
     if(el.name==='type'){refreshEntryExtras();}
     if(el.id==='entry-related'&&el.value){const original=book().entries.find(e=>e.id===el.value);if(original)$('#entry-category').value=original.category;}
     if(el.id==='template-type')templateCategories();

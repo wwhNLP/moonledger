@@ -317,3 +317,37 @@ test('workbook epoch affects only unformatted payment dates, never amounts or al
   assert.equal(rows[3].entry.sourceEvent,rows[1].entry.sourceEvent);
   assert.equal(parse(row('45688.5')).rows[0].entry.sourceEvent,rows[1].entry.sourceEvent);
 });
+
+test('merge compares matched recovery links after resolving original IDs, including missing links',()=>{
+  for(const kind of ['refund','reimbursement']){
+    const paymentA={...payment('A','first'),pendingReimbursement:true};
+    const paymentB={...payment('B','second'),pendingReimbursement:true};
+    const record=relatedId=>({...refund('R',relatedId),kind});
+    const current=book(paymentA,paymentB,record('A'));
+    const unlinked=book(paymentA,paymentB,record(undefined));
+    assert.throws(()=>F.mergeBackup(current,book(paymentA,paymentB,record('B'))),/关联的原支出不一致/);
+    assert.throws(()=>F.mergeBackup(current,unlinked),/关联的原支出不一致/);
+    assert.throws(()=>F.mergeBackup(unlinked,current),/关联的原支出不一致/);
+    const remapped=book(record('X'),{...paymentA,id:'X'});
+    assert.equal(F.mergeBackup(current,remapped).added,0);
+  }
+});
+
+test('two partial refunds reported to the minute require review, while exact seconds remain blocked',()=>{
+  const row=交易时间=>transaction({交易时间,交易类型:'退款','收/支':'收入',当前状态:'退款成功','金额(元)':'10.00'});
+  const stamp='2026-12-01 10:30';
+  const [first,second]=check(parse(row(stamp),row(stamp))).rows;
+  assert.ok(!first.selected&&!second.selected);
+  assert.ok(!second.duplicate&&second.suspectedDuplicate);
+  assert.match(second.warning,/时间/);
+  assert.notEqual(first.entry.sourceEvent,second.entry.sourceEvent);
+  assert.equal(F.maybeDuplicate(first.entry,second.entry),true);
+  const confirmed=L.validateBook({entries:[first.entry,second.entry]});
+  assert.equal(L.summarize(confirmed,'2026-12').expense,-2000);
+  assert.ok(check(parse(row(stamp),row(stamp)),confirmed.entries).rows.every(r=>!r.selected));
+  for(const seconds of [':00',':44']){
+    const exact=row(stamp+seconds);
+    const duplicate=check(parse(exact,exact)).rows[1];
+    assert.ok(duplicate.duplicate&&!duplicate.selected);
+  }
+});

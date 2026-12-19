@@ -16,7 +16,9 @@ function fixture(entries=[]){
   const controls=new Map(),state={mode:'own',month:'2026-06'};
   let ledger=L.validateBook({entries});
   let saved;
+  let checkedType='expense';
   function $(selector){
+    if(selector==='#entry-form input[name="type"]:checked')return {value:checkedType};
     if(!controls.has(selector))controls.set(selector,element());
     return controls.get(selector);
   }
@@ -32,13 +34,24 @@ function fixture(entries=[]){
       emit(name,target){return listeners.get(name)({target});}
     };
   }
+  for(const type of ['income','expense']){
+    Object.defineProperty($(`#entry-form input[value="${type}"]`),'checked',{
+      get:()=>checkedType===type,
+      set:value=>{if(value)checkedType=type;}
+    });
+  }
   const document=element();
   document.createElement=element;
   document.body={appendChild(node){controls.set('#'+node.id,node);}};
   const window={MoonFeatures:F};
   vm.runInNewContext(script,{
     document,window,state,L,$,titles:{},icon:()=>'',TextDecoder,fmt:n=>(n/100).toFixed(2),
-    book:()=>ledger,populateCategories(){},render(){},setView(){},esc:s=>String(s).replaceAll('<','&lt;'),
+    book:()=>ledger,
+    populateCategories(type,category){
+      const categories=L.categories[window.MoonFeaturesUI.entryCategoryType(type)];
+      $('#entry-category').value=categories.includes(category)?category:categories[0];
+    },
+    render(){},setView(){},esc:s=>String(s).replaceAll('<','&lt;'),
     commit:async next=>{saved=next;return true;},
     openEntry(){window.MoonFeaturesUI.populateEntry();}
   });
@@ -52,7 +65,7 @@ function fixture(entries=[]){
     return dialog.emit('change',target);
   };
   return {
-    $,state,document,preview,click,change,
+    $,state,document,preview,click,change,editor:window.MoonFeaturesUI,
     reload:next=>{ledger=L.validateBook({entries:next});},
     load:files=>window.MoonFeaturesUI.handleImportFile(files),
     save:()=>click({feature:'commit-import'}),saved:()=>saved,
@@ -260,4 +273,51 @@ test('storage events only invalidate a preview when its destination book actuall
       assert.equal(f.saved(),undefined);
     }else assert.equal(f.saved().entries.length,1);
   }
+});
+
+test('returning from recovery mode restores the original direction, category and pending flag',()=>{
+  const f=fixture();
+  const kind=f.$('#entry-kind');
+  kind.id='entry-kind';
+  function switchKind(value){
+    kind.value=value;
+    f.document.emit('change',kind);
+  }
+  for(const [type,category] of [['expense','交通出行'],['income','兼职收入']]){
+    const pendingReimbursement=type==='expense';
+    f.editor.populateEntry({type,category,pendingReimbursement});
+    f.$(`#entry-form input[value="${type}"]`).checked=true;
+    f.$('#entry-category').value=category;
+    switchKind('refund');
+    assert.equal(f.$('#entry-form input[value="income"]').checked,true);
+    f.$('#entry-category').value='医疗健康';
+    switchKind('reimbursement');
+    assert.equal(f.$('#entry-category').value,'医疗健康');
+    switchKind('normal');
+    assert.equal(f.$(`#entry-form input[value="${type}"]`).checked,true);
+    assert.equal(f.$('#entry-category').value,category);
+    assert.equal(f.editor.entryExtras().pendingReimbursement,pendingReimbursement);
+  }
+});
+
+test('turning a linked refund into an expense keeps the visible category and requires confirmation',async()=>{
+  const f=fixture();
+  const original=expense('original',10000);
+  const refund={id:'refund',relatedId:'original',kind:'refund',date:'2026-06-01',type:'income',amount:2000,category:'餐饮美食',note:'退款'};
+  await f.load(file(L.exportCSV([original,refund])));
+  assert.equal(f.count(),'确认导入 2 笔');
+  f.change(0,'importCategory','居家生活');
+  f.change(1,'importKind','expense');
+  await f.click({feature:'select-safe-import'});
+  assert.equal(f.count(),'确认导入 1 笔');
+  await f.click({importFilter:'review'});
+  assert.match(f.result(),/已解除关联/);
+  assert.match(f.result(),/selected>居家生活/);
+  f.change(1,'importSelect',true);
+  await f.save();
+  const posted=f.saved().entries[1];
+  assert.equal(posted.type,'expense');
+  assert.equal(posted.kind,undefined);
+  assert.equal(posted.relatedId,undefined);
+  assert.equal(posted.category,'居家生活');
 });
