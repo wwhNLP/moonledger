@@ -35,11 +35,14 @@ function fixture(initial,{blocked=false}={}){
   let renders=0;
   const document={...element(),querySelector:$,querySelectorAll:()=>[],createElement:element,
     body:{appendChild(){}},dispatchEvent(){renders++;}};
-  vm.runInNewContext(script,{
-    document,localStorage,window:{Ledger,addEventListener(){},scrollTo(){}},
-    navigator:{locks:{request:async(name,action)=>action()}},overview:()=>'',transactions:()=>'',
+  const window={...element(),Ledger,scrollTo(){}};
+  const locks={request:async(name,action)=>action()};
+  const context=vm.createContext({
+    document,localStorage,window,
+    navigator:{locks},overview:()=>'',transactions:()=>'',
     CustomEvent:class {},Blob,URL:{createObjectURL:()=>'blob:test'},clearTimeout(){},setTimeout(){}
   });
+  vm.runInContext(script,context);
   const click=id=>document.emit('click',{target:{closest:()=>({...element(),id})}});
   async function load(backup){
     await click('data-button');
@@ -57,8 +60,61 @@ function fixture(initial,{blocked=false}={}){
     await $('#confirm-action').onclick();
     assert.equal($('#confirm-dialog').open,false);
   }
-  return {$,document,click,load,replace,renders:()=>renders,read:()=>JSON.parse(stored.get('moonledger.v1'))};
+  function changeStorage(next,notify=true){
+    if(next===null)stored.delete('moonledger.v1');
+    else stored.set('moonledger.v1',JSON.stringify(next));
+    if(notify)window.emit('storage',{key:'moonledger.v1',storageArea:localStorage});
+  }
+  return {$,document,click,load,replace,changeStorage,locks,commit:context.commit,
+    renders:()=>renders,read:()=>JSON.parse(stored.get('moonledger.v1'))};
 }
+
+test('replacement cannot overwrite a newer repair before the storage event arrives',async()=>{
+  const f=fixture(snapshot(null,book('demo')));
+  await f.load(JSON.stringify({app:'moonledger',version:2,...book('incoming')}));
+  const repaired=snapshot(book('newer'),book('demo'));
+  f.changeStorage(repaired,false);
+  await f.click('replace-import');
+  await f.$('#confirm-action').onclick();
+  assert.match(f.$('#confirm-message').textContent,/已变化/);
+  assert.deepEqual(f.read(),repaired);
+});
+
+test('removed books cannot be restored implicitly and sync clears the paused status',async()=>{
+  const f=fixture(snapshot(book('personal'),book('demo')));
+  f.changeStorage(null);
+  await f.click('data-button');
+  assert.equal(f.$('#choose-import').disabled,true);
+  assert.match(f.$('#save-status').textContent,/暂停/);
+  const restored=snapshot(book('newer'),book('demo'));
+  f.changeStorage(restored);
+  assert.doesNotMatch(f.$('#save-status').textContent,/暂停/);
+  assert.equal(f.$('#demo-banner').hidden,true);
+  assert.deepEqual(f.read(),restored);
+});
+
+test('an import checks the exact reviewed book once it holds the write lock',async()=>{
+  const base=book(),f=fixture(snapshot(base,book('demo')));
+  const other=snapshot(book('posted-elsewhere'),book('demo'));
+  f.locks.request=async(name,action)=>{
+    assert.equal(name,'moonledger:write');
+    f.changeStorage(other,false);
+    return action();
+  };
+  const ok=await f.commit(book('other-copy'),'saved',{replace:true,expectedBook:base,expectedMode:'own'});
+  assert.equal(ok,false);
+  assert.deepEqual(f.read(),other);
+});
+
+test('legacy order-number collisions keep both entries and display a review notice',async()=>{
+  const entries=['0123',' 0123 '].map((sourceId,i)=>({...book('row'+i).entries[0],source:'wechat',sourceId}));
+  const f=fixture(snapshot({entries},book()));
+  assert.match(f.$('#demo-banner').innerHTML,/核对首笔/);
+  await f.click('export-json');
+  const restored=JSON.parse(f.$('#export-content').value);
+  assert.equal(restored.entries.length,2);
+  assert.equal(restored.entries[1].legacySourceId,' 0123 ');
+});
 
 test('recovering two damaged books preserves the untouched original until its own confirmation',async()=>{
   const damaged={entries:[{id:'unreadable',note:'保留原文'}],unknown:['原始数据']};

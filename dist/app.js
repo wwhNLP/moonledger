@@ -18,15 +18,16 @@ Object.assign(paths,{
   fall:'<path d="m3 7 7 7 4-4 7 8m-6 0h6v-6" stroke-width="2.2"/>',
   wechat:'<path stroke="none" fill="#16b970" d="M12 2C6 2 1 6 1 11c0 3 1.7 5.4 4.5 7L5 22l4.1-2.5c.9.3 2 .4 2.9.4 6 0 11-4 11-9S18 2 12 2Z"/><path stroke="white" stroke-width="2.4" d="M7 10.5 10 14l7-6"/>',
   alipay:'<rect x="1" y="1" width="22" height="22" rx="5" fill="#1689ef" stroke="none"/><path d="M5 7h13m-7-3v6m-5 0h10c-1 5-5 9-9 9s-4-6 1-6c4 0 9 4 15 5" stroke="white" stroke-width="1.55"/>',
-  manual:paths.edit,recurring:paths.calendar,csv:paths.list
+  manual:paths.edit,csv:paths.list
 });
+paths.recurring=paths.calendar;
 function icon(name){return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${paths[name]||paths.wallet}</svg>`;}
 function hydrateIcons(){document.querySelectorAll('[data-icon]').forEach(el=>el.replaceWith(Object.assign(document.createElement('span'),{innerHTML:icon(el.dataset.icon)})));}
 const fmt=n=>(n/100).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const compact=n=>(n/100).toLocaleString('zh-CN',{maximumFractionDigits:2});
 const monthLabel=m=>`${m.slice(0,4)} 年 ${Number(m.slice(5))} 月`;
 const STORAGE='moonledger.v1';
-let storageProblem='', initialized=false, recoveryMode='';
+let storageProblem='', initialized=false, recoveryMode='', recoverySnapshot;
 const unavailableNotice='浏览器不允许访问本地存储。请允许此站点保存数据，然后刷新页面。';
 function readStorage(){
   try{return localStorage.getItem(STORAGE);}
@@ -38,18 +39,20 @@ function readInitialBooks(){
   try {
     const raw=readStorage();
     if(raw===null)return books;
+    recoverySnapshot=raw;
     initialized=true;
     const parsed=JSON.parse(raw);
     if(![1,2].includes(parsed.version))throw Error('版本不支持');
     books.mode=parsed.mode==='own'?'own':'demo';
     for(const key of ['own','demo']){
-      try {books[key]=L.validateBook(parsed[key]);}
+      try {books[key]=L.restoreBook(parsed[key]);}
       catch {
         recoveryMode=key;
         storageProblem=(key==='demo'?'示例账本':'我的账本')+'无法读取，保存已暂停。请导出原始数据，再恢复此账本。';
       }
     }
     if(recoveryMode)books.mode=recoveryMode;
+    else recoverySnapshot=undefined;
   } catch(error) {
     storageProblem=error.message===unavailableNotice?unavailableNotice:'本地账本无法读取，保存已暂停。请先导出原始数据，再恢复备份。';
   }
@@ -66,7 +69,7 @@ function storedBooks(){
   }
   const parsed=JSON.parse(raw);
   if(![1,2].includes(parsed.version))throw Error('本地账本版本不支持，请先导出备份。');
-  return {own:L.validateBook(parsed.own),demo:L.validateBook(parsed.demo)};
+  return {own:L.restoreBook(parsed.own),demo:L.restoreBook(parsed.demo)};
 }
 function storageLock(action){
   if(!navigator.locks?.request)return Promise.reject(Error('当前浏览器不支持安全保存，请使用新版 Chrome、Edge 或 Safari。'));
@@ -94,13 +97,15 @@ async function commit(next,message,options={}){
           let snapshot;
           try { snapshot=JSON.parse(options.recoverRaw); } catch { /* An unreadable file was downloaded before recovery. */ }
           if (snapshot && Object.hasOwn(snapshot, other)) {
-            try { latest[other]=L.validateBook(snapshot[other]); }
+            try { latest[other]=L.restoreBook(snapshot[other]); }
             catch {
               // Repair one book at a time. Keep the other payload intact and
               // block normal writes until its own replacement is confirmed.
               if(!options.replace||JSON.stringify(book())!==JSON.stringify(base))throw Error('账本已变化，请重新核对。');
               const restored=L.validateBook(next);
-              localStorage.setItem(STORAGE,JSON.stringify({...snapshot,version:2,mode:other,[mode]:restored}));
+              const repaired=JSON.stringify({...snapshot,version:2,mode:other,[mode]:restored});
+              localStorage.setItem(STORAGE,repaired);
+              recoverySnapshot=repaired;
               initialized=true;
               state[mode]=restored;
               state.mode=recoveryMode=other;
@@ -118,7 +123,7 @@ async function commit(next,message,options={}){
       if(options.replace&&JSON.stringify(latest[mode])!==JSON.stringify(base))throw Error('账本已在其他页面更改，请重新核对后再替换或清空。');
       latest[mode]=options.replace?L.validateBook(next):L.mergeChanges(base,next,latest[mode]);
       saveBooks(mode,latest);
-      if(recovering){storageProblem='';recoveryMode='';}
+      if(recovering){storageProblem='';recoveryMode='';recoverySnapshot=undefined;}
       render();
       if(message)toast(message);
       return true;
@@ -127,6 +132,7 @@ async function commit(next,message,options={}){
     const error=e.name==='QuotaExceededError'?'存储空间不足，请导出备份后整理账本。':e.message||'保存失败，请先导出备份。';
     const open=document.querySelector('dialog[open] .form-error');
     if(open)open.textContent=error;
+    if($('#confirm-dialog').open)$('#confirm-message').textContent=error;
     toast(error);
     return false;
   }
@@ -143,10 +149,14 @@ function render(){
   $('#mobile-switch').innerHTML=name+icon('swap');
   $('#book-switch').title=demo?'切换到我的账本':'切换到示例账本';
   $('#start-own').hidden=!demo||!!storageProblem;
-  $('#demo-banner').hidden=!storageProblem;
+  const conflicts=book().entries.filter(e=>e.legacySourceId);
+  $('#demo-banner').hidden=!storageProblem&&!conflicts.length;
   if(storageProblem){
     $('#demo-banner').innerHTML=esc(storageProblem)+' <button class="text-button" data-action="data-button">数据恢复</button>';
     $('#save-status').textContent='本地数据读取失败，保存已暂停';
+  }else if(conflicts.length){
+    $('#demo-banner').innerHTML=`旧账本有 ${conflicts.length} 笔交易的编号去掉空格后与其他记录相同。所有记录均已保留，请核对是否重复。
+      <button class="text-button" data-action="check-legacy">核对首笔</button>`;
   }
   document.querySelectorAll('nav [data-view]').forEach(b=>{
     const active=b.dataset.view===state.view;
@@ -175,7 +185,11 @@ function setView(view,filters={}){
   render();
   window.scrollTo({top:0,behavior:'instant'});
 }
-function setMonth(month){if(!L.validMonth(month)){toast('请选择 1900—2100 年的有效月份。');return;}state.month=month;state.date=state.through='';state.page=1;render();}
+function setMonth(month){
+  if(!L.validMonth(month)){toast('请选择 1900—2100 年的有效月份。');return;}
+  if(state.month!==month)Object.assign(state,{month,date:'',through:'',page:1});
+  render();
+}
 let switching=false;
 async function setMode(mode){
   if(switching||mode===state.mode)return;
@@ -183,6 +197,7 @@ async function setMode(mode){
   try {
     if(storageProblem)state.mode=mode;
     else await storageLock(()=>saveBooks(mode,storedBooks()));
+    if($('#data-dialog').open)$('#data-dialog').close();
     Object.assign(state,{search:'',date:'',through:'',source:'all',category:'all',filter:'all',page:1});
     render();
     toast(mode==='own'?'已切换到我的账本，示例数据不会混入。':'已切换到示例账本');
@@ -191,7 +206,7 @@ async function setMode(mode){
 }
 function populateCategories(type,selected){$('#entry-category').innerHTML=L.categories[window.MoonFeaturesUI?.entryCategoryType(type)||type].map(c=>`<option ${c===selected?'selected':''}>${c}</option>`).join('');}
 let entryBase=null;
-function openEntry(id){if(entrySaving)return;const entry=id?book().entries.find(e=>e.id===id):null;if(id&&!entry)return;entryBase={mode:state.mode,entry:entry?{...entry}:null};$('#entry-form').reset();$('#entry-error').textContent='';$('#entry-id').value=entry?.id||'';$('#entry-title').textContent=(entry?'编辑账单':'记一笔')+(state.mode==='demo'?' · 示例账本':'');$('#entry-amount').value=entry?(entry.amount/100).toFixed(2):'';$('#entry-date').value=entry?.date||(state.month===L.monthNow()?L.localDate():`${state.month}-01`);$('#entry-note').value=entry?.note||'';window.MoonFeaturesUI?.populateEntry(entry);const type=entry?.type||'expense';$(`#entry-form input[value="${type}"]`).checked=true;populateCategories(type,entry?.category);$('#entry-dialog').showModal();$('#entry-amount').focus();}
+function openEntry(id){if(entrySaving)return;const entry=id?book().entries.find(e=>e.id===id):null;if(id&&!entry)return;entryBase={mode:state.mode,entry:entry?{...entry}:null};$('#entry-form').reset();$('#entry-error').textContent='';$('#entry-id').value=entry?.id||'';$('#entry-title').textContent=(entry?'编辑账单':'记一笔')+(state.mode==='demo'?' · 示例账本':'');$('#entry-amount').value=entry?(entry.amount/100).toFixed(2):'';$('#entry-date').value=entry?.date||(state.month===L.monthNow()?L.localDate():`${state.month}-01`);$('#entry-note').value=entry?.note||'';window.MoonFeaturesUI?.populateEntry(entry);const type=entry?.type||'expense';$(`#entry-form input[name="type"][value="${type}"]`).checked=true;populateCategories(type,entry?.category);$('#entry-dialog').showModal();$('#entry-amount').focus();}
 function showConfirm(title,message,label,action){$('#confirm-title').textContent=title;$('#confirm-message').textContent=message;$('#confirm-action').textContent=label;$('#confirm-action').onclick=async()=>{$('#confirm-action').disabled=true;try{const result=await action();if(result!==false)$('#confirm-dialog').close();}finally{$('#confirm-action').disabled=false;}};$('#confirm-dialog').showModal();}
 function download(name,content,type){const blob=new Blob([content],{type}),url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}
 function exportFallback(name,content){$('#export-fallback').hidden=false;$('#export-filename').textContent=name;$('#export-content').value=content;}
@@ -205,7 +220,7 @@ function openData(){
   $('#import-preview').hidden=true;
   $('#import-error').textContent='';
   $('#import-file').value='';
-  const unavailable=storageProblem===unavailableNotice;
+  const unavailable=storageProblem===unavailableNotice||storageProblem===removedNotice;
   $('#choose-import').disabled=unavailable;
   $('#clear-book').disabled=!!storageProblem;
   $('#data-context').textContent=storageProblem||`当前是${state.mode==='demo'?'「示例账本」':'「我的账本」'}，共 ${book().entries.length} 笔账单。导入和导出只影响当前账本。`;
@@ -216,6 +231,7 @@ async function mergeImport(){if(!pendingImport)return false;if(storageProblem){$
 document.addEventListener('click',async event=>{
   const button=event.target.closest('button,a.brand');if(!button)return;
   if(button.classList.contains('close-dialog'))return button.closest('dialog').close();
+  if(switching)return;
   if(button.matches('a.brand')){event.preventDefault();return setView('overview');}
   if(button.dataset.view)return setView(button.dataset.view);
   if(button.dataset.filter){state.filter=button.dataset.filter;state.page=1;render();return;}
@@ -231,6 +247,14 @@ document.addEventListener('click',async event=>{
   if(action==='start-own')return setMode('own');
   if(action==='book-switch')return setMode(state.mode==='demo'?'own':'demo');
   if(action==='data-button')return openData();
+  if(action==='check-legacy'){
+    const first=book().entries.find(e=>e.legacySourceId);
+    if(first){
+      state.month=first.date.slice(0,7);
+      setView('transactions',{search:first.legacySourceId.trim()});
+    }
+    return;
+  }
   if(action==='copy-export'){navigator.clipboard?.writeText($('#export-content').value).then(()=>toast('文件内容已复制')).catch(()=>{$('#export-content').select();toast('请按 Ctrl+C 或 ⌘C 复制选中内容。');});if(!navigator.clipboard){$('#export-content').select();toast('请按 Ctrl+C 或 ⌘C 复制选中内容。');}return;}
   if(action==='export-json')return exportJSON();
   if(action==='export-csv')return exportCSV();
@@ -245,9 +269,11 @@ document.addEventListener('click',async event=>{
       return;
     }
     const incoming=replace?pendingImport:emptyBook();
-    let recoverRaw;
-    try{if(storageProblem)recoverRaw=readStorage();}
-    catch(error){$('#import-error').textContent=error.message;return;}
+    if(storageProblem&&recoverySnapshot==null){
+      $('#import-error').textContent=storageProblem;
+      return;
+    }
+    const recoverRaw=storageProblem?recoverySnapshot:undefined;
     const target=expectedMode==='demo'?'示例账本':'我的账本';
     const label=replace?'替换':'清空';
     return showConfirm(`确定${label}「${target}」？`,`当前 ${expectedBook.entries.length} 笔记录、预算和模板将被${label}。建议先导出完整备份。`,'确认'+label,async()=>{
@@ -304,10 +330,11 @@ $('#import-file').addEventListener('change',async event=>{
     if(version!==readVersion)return;
     const raw=JSON.parse(content);
     if(raw.app!=='moonledger'||![1,2].includes(raw.version))throw Error('不是受支持的月见备份。');
-    const b=L.validateBook(raw);
+    const b=L.restoreBook(raw);
     const empty=!b.entries.length&&!Object.keys(b.budgets).length&&!Object.keys(b.categoryBudgets).length&&!b.recurring.length&&!b.ignoredDuplicates.length;
     pendingImport=b;
     $('#import-preview').innerHTML=`<strong>读取成功 · ${b.entries.length} 笔账单 · ${b.recurring.length} 个固定模板 · ${Object.keys(b.budgets).length} 个月预算</strong>
+      ${b.entries.some(e=>e.legacySourceId)?'<p>部分交易编号仅空格不同，恢复后请核对重复记录。</p>':''}
       <p>${empty?'这是一份空备份，替换会清空当前账本的账单、预算和模板。':'合并会核对编号和平台交易，保留已有设置。请另行核对手记和平台流水是否重叠。'}</p>
       <button class="button primary" id="merge-import" ${empty||storageProblem?'disabled':''}>合并导入</button>
       <button class="button secondary" id="replace-import">替换当前账本</button>`;
@@ -319,18 +346,23 @@ $('#import-file').addEventListener('change',async event=>{
   }finally{if(version===readVersion)event.target.value='';}
 });
 window.addEventListener('storage',event=>{
-  if(event.storageArea!==localStorage||(event.key!==null&&event.key!==STORAGE))return;
+  if(event.key!==null&&event.key!==STORAGE)return;
   try{
-    if(localStorage.getItem(STORAGE)===null){
+    if(event.storageArea!==localStorage)return;
+    recoverySnapshot=readStorage();
+    if(recoverySnapshot===null){
       storageProblem=removedNotice;
+      recoveryMode='';
     }else{
       Object.assign(state,storedBooks());
       initialized=true;
       storageProblem='';
       recoveryMode='';
+      recoverySnapshot=undefined;
+      $('#save-status').textContent='已保存到当前浏览器';
     }
-  }catch{
-    storageProblem='检测到无效的外部账本数据，已暂停保存。请先导出备份再刷新。';
+  }catch(error){
+    storageProblem=error.message===unavailableNotice||error.name==='SecurityError'?unavailableNotice:'检测到无效的外部账本数据，已暂停保存。请先导出备份再刷新。';
   }
   render();
   toast(storageProblem||'账本已与另一个页面同步');

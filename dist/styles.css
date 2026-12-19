@@ -116,7 +116,7 @@ h1 {font-size:1.72rem;line-height:1.4;letter-spacing:-.02em;font-weight:670}
 .line-legend span:before,.slice i,.analysis-table button i {content:"";display:block;width:9px;height:9px;border-radius:50%;background:#7163ea;flex-shrink:0}
 .line-legend span+span:before {background:#f59858}
 #range,.category-filter {font-size:.86rem;border:1px solid #e4e5ee;padding:7px 10px;border-radius:8px;background-color:white;color:#565c75}
-.plot {position:relative;flex:1;margin:32px 7% 54px 78px}
+.plot {--gutter:max(78px,calc(var(--axis-width)*.6rem + 1.7rem));position:relative;flex:1;margin:32px 7% 54px var(--gutter)}
 .plot svg {overflow:visible;position:absolute;width:100%;height:100%;inset:0;pointer-events:none}
 .tick {width:100%;height:0;position:absolute;border-top:1px dashed #e6e7ef}
 .tick.zero {border-top:1px solid #e8e9f1}
@@ -154,7 +154,8 @@ h1 {font-size:1.72rem;line-height:1.4;letter-spacing:-.02em;font-weight:670}
 }
 @container (max-width:495px) {
   .plot.year .probe.odd .x-label {display:none}
-  .plot {margin-left:63px}
+  .plot {--gutter:max(63px,calc(var(--axis-width)*.55rem + 1.2rem))}
+  .probe .point-tip {left:calc(var(--plot-center) - var(--gutter)/2 + 3.5cqw);right:auto;transform:translateX(-50%);width:max-content;max-width:94cqw;white-space:normal;overflow-wrap:anywhere}
   .tick span {right:calc(100% + 9px)}
   .tick span,.x-label {font-size:.75rem}
 }
@@ -227,9 +228,9 @@ tbody tr:hover {background:#fafaff}
   :root {--side:78px}
   .sidebar {padding:25px 11px 15px}
   .brand,#book-switch,.nav-item {justify-content:center;gap:0}
-  .brand strong,.brand small,#book-switch span,#book-switch .icon:last-child,.local-only {display:none}
+  .brand strong,.brand small,#book-switch .icon:last-child,.local-only {display:none}
   .sidebar .nav-item {font-size:0}
-  #book-switch {margin:19px 0 12px}
+  #book-switch {margin:19px 0 12px;flex-direction:column;padding:6px 0;gap:3px;font-size:.75rem}
   .workspace-label {font-size:0;margin:3px 8px 7px;height:1px;background:var(--line)}
   .page-heading {margin-bottom:21px}
   .page-titles {gap:14px}
@@ -368,6 +369,7 @@ dialog::backdrop{background:#162c2750;backdrop-filter:blur(4px)}
 #import-preview .button{margin-top:13px;margin-right:6px}
 #toast{position:fixed;bottom:30px;left:calc(50% + 100px);transform:translate(-50%,20px);z-index:100;background:var(--dark);box-shadow:0 6px 24px #153d3220;border-radius:10px;color:#fff;padding:13px 24px;max-width:90vw;font-size:14px;opacity:0;pointer-events:none;transition:.2s}
 #toast.visible{opacity:1;transform:translate(-50%,0)}
+#toast.visible button{pointer-events:auto}
 #export-fallback{margin-top:17px;padding:15px;background:#f2f2fd;border-radius:9px;font-size:13px;color:#5b627e}
 #export-fallback summary{cursor:pointer;font-size:14px}
 #export-fallback p{margin:12px 0;line-height:1.8;overflow-wrap:anywhere}

@@ -84,9 +84,11 @@ function trend(report) {
       <path d="${d}" stroke="${color}" stroke-width="2.6" vector-effect="non-scaling-stroke" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
   };
   const showTick = i => isDaily ? (i===0||i===series.length-1||(i%5===0 && series.length-1-i>=3)) : true;
+  let axisWidth = 0;
   const ticks = Array.from({length:steps+1},(_,i)=>{
     const n = ceiling-i*size;
     const label = Math.abs(n)>=10000000 ? (n/1000000).toLocaleString('zh-CN')+'万' : compact(n);
+    axisWidth = Math.max(axisWidth, label.length);
     return `<div class="tick ${n===0?'zero':''}" style="top:${top(n)}%"><span>${label}</span></div>`;
   }).join('');
   const points = series.map((m,i)=>{
@@ -97,7 +99,7 @@ function trend(report) {
     return `<button class="probe ${i%2?'odd':''}" data-period="${m.key}" aria-label="查看 ${desc} 的账单" style="left:${left(i)}%;width:${100/Math.max(1,series.length-1)}%">
       ${['income','expense'].map(k=>`<i class="dot-${k}" style="top:${top(m[k])}%"></i>`).join('')}
       ${showTick(i)?`<span class="x-label">${Number(m.key.slice(-2))}${isDaily?'日':'月'}</span>`:''}
-      <span class="point-tip ${align}">
+      <span class="point-tip ${align}" style="--plot-center:${50+(50-left(i))*Math.max(1,series.length-1)}%">
         <strong>${m.key}</strong><span>收入　 ${amountLabel(m.income)}</span><span>净支出 ${amountLabel(m.expense)}</span><span>结余　 ${amountLabel(m.balance)}</span>
       </span>
     </button>`;
@@ -107,7 +109,7 @@ function trend(report) {
       <div class="line-legend"><span>收入</span><span>净支出</span></div>
       <select aria-label="趋势范围" id="range">${[['6','近 6 个月'],['12','近 12 个月'],['daily','本月每日']].map(([val,label])=>`<option value="${val}" ${chartRange===val?'selected':''}>${label}</option>`).join('')}</select>
     </div>
-    ${series.some(m=>m.count)?`<div class="plot ${({daily:'daily','12':'year'})[chartRange]||''}">${ticks}
+    ${series.some(m=>m.count)?`<div class="plot ${({daily:'daily','12':'year'})[chartRange]||''}" style="--axis-width:${axisWidth}">${ticks}
       <svg viewBox="0 0 600 200" preserveAspectRatio="none" aria-hidden="true">${line('income','#7062e7')}${line('expense','#f59557')}</svg>
       ${points}</div>`:noChart('这段时间没有收支记录')}
   </section>`;
@@ -195,7 +197,7 @@ function transactions(full) {
     if(kind!=='transfer')sign=e.type==='income'?'+':'−';
     return `<tr>
       <td><button class="transaction-name" data-edit="${esc(e.id)}" title="${esc(title)}">
-        <span class="category-icon glyph-${category}">${icon(category)}</span><span class="row-title">${esc(title)}${window.MoonFeaturesUI?.entryBadge(e)||''}<small>${e.date} · ${esc(e.category)} · ${sources[origin]}</small></span></button></td>
+        <span class="category-icon glyph-${category}">${icon(category)}</span><span class="row-title">${esc(title)}${window.MoonFeaturesUI?.entryBadge(e)||''}<small>${e.date} · ${esc(e.category)} · ${sources[origin]}${e.legacySourceId?' · 旧交易号待核对':''}</small></span></button></td>
       <td><span class="tag">${esc(e.category)}</span></td>
       <td><span class="origin ${origin}">${icon(origin)}${sources[origin]}</span></td>
       <td>${e.date}</td><td class="money-cell ${kind}">${sign}¥${fmt(e.amount)}</td>
@@ -252,7 +254,7 @@ document.addEventListener('click',event=>{
     setView('transactions',{date:date.length>7?date:''});
   }
   if(b.id==='clear-day'){state.date='';state.through='';state.page=1;render();}
-  if(b.dataset.flow==='average') return setView('transactions',{filter:'net',through:L.localDate()});
+  if(b.dataset.flow==='average') return setView('transactions',{filter:'net',through:state.month===L.monthNow()?L.localDate():''});
   if (b.dataset.flow) setView('transactions',{filter:b.dataset.flow});
 });
 document.addEventListener('change',event=>{
