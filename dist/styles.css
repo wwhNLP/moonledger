@@ -92,7 +92,10 @@ h1 {font-size:1.72rem;line-height:1.4;letter-spacing:-.02em;font-weight:670}
     radial-gradient(circle at 82% 35%,#ffe2bd99,transparent 34%),linear-gradient(125deg,#554bc8,#7464df 58%,#bb9bf0);border:none;color:white}
 .balance .metric-title,.balance .value,.stat-card.featured>* {color:white}
 .balance .value {font-size:clamp(.9rem,min(13cqw,125cqw / (var(--digits) + 1)),2.28rem);text-shadow:0 1px 5px #362a9633}
-.metric-base,.budget-caption {display:flex;align-items:center;gap:6px;font-size:.82rem;line-height:1.65;color:var(--muted);margin-top:auto;white-space:nowrap}
+.metric-base,.budget-caption {display:flex;align-items:center;gap:6px;font-size:.82rem;line-height:1.65;color:var(--muted);margin-top:auto}
+.balance .metric-base,.budget-caption {flex-wrap:wrap;row-gap:0}
+.metric-base strong,.metric-base b,.budget-caption span {min-width:0;overflow-wrap:anywhere}
+.metric-base>span,.metric-base b .icon {flex-shrink:0}
 .balance .metric-base {color:#f3f2ff}
 .balance .metric-base strong {color:white;font-size:.92rem;font-weight:550}
 .metric-base b {font-size:.83rem;display:flex;align-items:center;gap:3px;font-weight:520}
@@ -180,7 +183,7 @@ tbody tr:hover {background:#fafaff}
 .origin {font-size:.875rem;gap:7px}
 .origin .icon {width:17px;height:17px}
 .money-cell {font-size:.96rem;text-align:right;color:#232841;font-weight:590}
-.money-cell.income,.money-cell.recovery {color:#0a9879}
+.money-cell.income,.money-cell.recovery {color:#087b62}
 .money-cell.transfer {color:var(--muted)}
 .row-actions {justify-content:flex-end;gap:6px;margin-right:-6px}
 .row-actions .icon-button {color:#8c92a6}

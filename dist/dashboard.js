@@ -38,6 +38,8 @@ function summaryCards(report) {
   const {current:c,previous:p,months} = report;
   const budget = book().budgets[state.month] || 0;
   const used = budget ? Math.max(0,c.expense) / budget * 100 : 0;
+  let budgetTitle='月度预算';
+  if(budget)budgetTitle=c.expense>budget?'预算超支':'预算剩余';
   const balanceRate = c.income ? (c.balance/c.income*100).toFixed(1)+'%' : '—';
   return `<div class="overview-stats">
     <button class="metric balance" data-action="analysis">
@@ -50,7 +52,7 @@ function summaryCards(report) {
         <span class="metric-base">${comparison(c,p,key)}${sparkline(months.slice(-6),key)}</span>
       </button>`).join('')}
     <button class="metric metric-budget" data-action="budget">
-      <span class="metric-title"><i>${icon('wallet')}</i>${!budget?'月度预算':c.expense>budget?'预算超支':'预算剩余'}</span>
+      <span class="metric-title"><i>${icon('wallet')}</i>${budgetTitle}</span>
       ${budget?summaryValue(Math.abs(budget-c.expense)):'<strong class="budget-none">设置预算</strong>'}
       <span class="meter"><span style="width:${Math.min(used,100)}%;${used>100?'background:var(--orange)':''}"></span></span>
       <span class="budget-caption">${budget?`<span>已用 ${used.toFixed(1)}%</span><span>共 ¥${compact(budget)}</span>`:'设置本月支出上限'}</span>
@@ -74,6 +76,7 @@ function trend(report) {
   const left = i=>series.length===1?50:i*100/(series.length-1);
   const top = value=>(ceiling-value)/(ceiling-floor)*100;
   const line = (key, color) => {
+    if(series.length===1)return ''; // The point markers already show the only observation.
     const pts = series.map((v,i)=>[left(i)*6,top(v[key])*2]);
     const d = isDaily?'M'+pts.map(p=>p.join(' ')).join(' L'):smoothLine(pts);
     return `<defs><linearGradient id="trend-${key}" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".16"/><stop offset="1" stop-color="${color}" stop-opacity=".01"/></linearGradient></defs>
@@ -87,11 +90,14 @@ function trend(report) {
     return `<div class="tick ${n===0?'zero':''}" style="top:${top(n)}%"><span>${label}</span></div>`;
   }).join('');
   const points = series.map((m,i)=>{
+    let align='';
+    if(left(i)>62)align='align-left';
+    if(left(i)<38)align='align-right';
     const desc = `${m.key} 收入 ${amountLabel(m.income)}，净支出 ${amountLabel(m.expense)}`;
     return `<button class="probe ${i%2?'odd':''}" data-period="${m.key}" aria-label="查看 ${desc} 的账单" style="left:${left(i)}%;width:${100/Math.max(1,series.length-1)}%">
       ${['income','expense'].map(k=>`<i class="dot-${k}" style="top:${top(m[k])}%"></i>`).join('')}
       ${showTick(i)?`<span class="x-label">${Number(m.key.slice(-2))}${isDaily?'日':'月'}</span>`:''}
-      <span class="point-tip ${left(i)>62?'align-left':left(i)<38?'align-right':''}">
+      <span class="point-tip ${align}">
         <strong>${m.key}</strong><span>收入　 ${amountLabel(m.income)}</span><span>净支出 ${amountLabel(m.expense)}</span><span>结余　 ${amountLabel(m.balance)}</span>
       </span>
     </button>`;
@@ -101,7 +107,7 @@ function trend(report) {
       <div class="line-legend"><span>收入</span><span>净支出</span></div>
       <select aria-label="趋势范围" id="range">${[['6','近 6 个月'],['12','近 12 个月'],['daily','本月每日']].map(([val,label])=>`<option value="${val}" ${chartRange===val?'selected':''}>${label}</option>`).join('')}</select>
     </div>
-    ${series.some(m=>m.count)?`<div class="plot ${isDaily?'daily':chartRange==='12'?'year':''}">${ticks}
+    ${series.some(m=>m.count)?`<div class="plot ${({daily:'daily','12':'year'})[chartRange]||''}">${ticks}
       <svg viewBox="0 0 600 200" preserveAspectRatio="none" aria-hidden="true">${line('income','#7062e7')}${line('expense','#f59557')}</svg>
       ${points}</div>`:noChart('这段时间没有收支记录')}
   </section>`;
@@ -185,7 +191,8 @@ function transactions(full) {
     const origin=Insights.originOf(e), kind=Insights.flow(e);
     const title=e.note||e.category;
     const category=catIcon(e.category);
-    const sign=kind==='transfer'?'':e.type==='income'?'+':'−';
+    let sign='';
+    if(kind!=='transfer')sign=e.type==='income'?'+':'−';
     return `<tr>
       <td><button class="transaction-name" data-edit="${esc(e.id)}" title="${esc(title)}">
         <span class="category-icon glyph-${category}">${icon(category)}</span><span class="row-title">${esc(title)}${window.MoonFeaturesUI?.entryBadge(e)||''}<small>${e.date} · ${esc(e.category)} · ${sources[origin]}</small></span></button></td>
@@ -215,7 +222,11 @@ function renderMonthOptions(year) {
   $('#picker-year').value=year;
   $('[data-year="-1"]').disabled=year<=1900;
   $('[data-year="1"]').disabled=year>=2100;
-  $('#month-options').innerHTML=Array.from({length:12},(_,i)=>`<button data-month="${i+1}" class="${year===active && i+1===Number(state.month.slice(5))?'selected':''}">${i+1} 月</button>`).join('');
+  const options=$('#month-options');
+  if(!options.children.length)options.innerHTML=Array.from({length:12},(_,i)=>`<button data-month="${i+1}">${i+1} 月</button>`).join('');
+  for(const button of options.children){
+    button.classList.toggle('selected',year===active&&Number(button.dataset.month)===Number(state.month.slice(5)));
+  }
 }
 document.addEventListener('click',event=>{
   const b=event.target.closest('button');
