@@ -20,12 +20,13 @@
     const due=F.occurrences(book(),state.month).filter(r=>r.due&&!r.existing).length,claims=F.pendingClaims(book());
     return `<div class="tools-intro"><span class="feature-kicker">YOUR EVERYDAY SHORTCUTS</span><h2>账单管理与核对</h2><p>导入账单和固定账单都需要你确认后才会记入账本。</p></div><div class="feature-tiles"><button class="feature-tile import-tile" data-feature="import"><span class="feature-tile-icon">${icon('upload')}</span><strong>智能导入账单</strong><span>微信、支付宝 CSV / XLSX<br>自动识别，先核对再入账</span>${icon('chevronRight')}</button>${go('recurring','固定账单',due?`本月 ${due} 笔到期，等待确认`:'工资、房租、订阅费，一次设置','wallet')}${go('duplicates','疑似重复检查','比较同日同额账单，保留真实消费','list')}${go('claims','报销与退款',claims.length?`${claims.length} 笔待报销 · ¥${fmt(claims.reduce((s,e)=>s+e.remaining,0))}`:'记录待报销，关联每次到账','arrowDown')}${go('calendar','消费日历','按天查看消费和收回款项','grid')}${go('annual','年度总览','全年结余、月均与分类变化','chart')}</div>${note('导入时，CSV 和 XLSX 文件只在当前浏览器解析。只有勾选并确认的交易才会写入账本。')}`;
   }
+  const calendarAmount=value=>compact(value).replaceAll(",","");
   function calendarView(){
-    const month=state.month,[year,m]=month.split('-').map(Number),days=new Date(year,m,0).getDate(),offset=(new Date(year,m-1,1).getDay()+6)%7;
-    if(!ui.calendarDate.startsWith(month))ui.calendarDate=month===L.monthNow()?L.localDate():L.forMonth(book(),month).map(e=>e.date).sort().at(-1)||`${month}-01`;
+    const today=L.localDate(),month=state.month,[year,m]=month.split('-').map(Number),days=new Date(year,m,0).getDate(),offset=(new Date(year,m-1,1).getDay()+6)%7;
+    if(!ui.calendarDate.startsWith(month))ui.calendarDate=month===today.slice(0,7)?today:L.forMonth(book(),month).map(e=>e.date).sort().at(-1)||`${month}-01`;
     const daily=Array.from({length:days},(_,i)=>{const date=`${month}-${String(i+1).padStart(2,'0')}`,rows=book().entries.filter(e=>e.date===date),gross=rows.filter(e=>e.type==='expense'&&!e.kind).reduce((s,e)=>s+e.amount,0),recovered=rows.filter(e=>['refund','reimbursement'].includes(e.kind)).reduce((s,e)=>s+e.amount,0),income=rows.filter(e=>e.type==='income'&&!e.kind).reduce((s,e)=>s+e.amount,0);return{date,rows,gross,recovered,income};});
     const max=Math.max(1,...daily.map(d=>d.gross)),selected=daily.find(d=>d.date===ui.calendarDate),s=L.summarize(book(),month);
-    return `<div class="calendar-layout"><section class="panel calendar-panel"><div class="panel-heading"><div><h2>${monthLabel(month)}</h2><p class="panel-subtitle">颜色按实际消费深浅显示；收回款项另列</p></div><span class="tag">${s.count} 笔记录</span></div><div class="calendar-week">${['一','二','三','四','五','六','日'].map(d=>`<span>${d}</span>`).join('')}</div><div class="calendar-grid">${'<span class="calendar-blank"></span>'.repeat(offset)}${daily.map((d,i)=>`<button class="calendar-day ${d.date===ui.calendarDate?'selected':''} ${d.date===L.localDate()?'today':''}" style="--heat:${d.gross?0.06+d.gross/max*0.21:0}" data-calendar-date="${d.date}" aria-label="${d.date}，消费 ${fmt(d.gross)} 元，收回 ${fmt(d.recovered)} 元，收入 ${fmt(d.income)} 元，${d.rows.length} 笔"><span>${i+1}</span>${d.gross?`<strong>−${compact(d.gross)}</strong>`:'<strong class="calendar-zero">—</strong>'}${d.recovered?`<small>退 / 报 +${compact(d.recovered)}</small>`:d.income?`<small>收入 +${compact(d.income)}</small>`:''}</button>`).join('')}</div><div class="calendar-legend"><span>消费少</span><i></i><i></i><i></i><i></i><span>消费多</span></div></section><section class="panel day-panel"><div class="panel-heading"><div><h2>${selected.date.slice(5).replace('-',' 月 ')} 日</h2><p class="panel-subtitle">净支出 ¥${fmt(selected.gross-selected.recovered)} · ${selected.rows.length} 笔</p></div></div><div class="day-records">${selected.rows.length?selected.rows.map(e=>recordLine(e,`<button class="icon-button" data-edit="${esc(e.id)}" aria-label="编辑 ${esc(e.note||e.category)}">${icon('edit')}</button>`)).join(''):empty('这一天还没有记录','点击另一个日期，或记下今天的日常。')}</div><button class="button secondary calendar-add" data-feature="calendar-add">${icon('plus')}记在这一天</button></section></div>${note('内部转账保留在当天明细中，不计入消费、收入或预算。退款和报销按实际到账日冲减支出。')}`;
+    return `<div class="calendar-layout"><section class="panel calendar-panel"><div class="panel-heading"><div><h2>${monthLabel(month)}</h2><p class="panel-subtitle">颜色越深，当天消费越多。收回款项另列</p></div><span class="tag">${s.count} 笔记录</span></div><div class="calendar-week">${['一','二','三','四','五','六','日'].map(d=>`<span>${d}</span>`).join('')}</div><div class="calendar-grid">${'<span class="calendar-blank"></span>'.repeat(offset)}${daily.map((d,i)=>`<button class="calendar-day ${d.date===ui.calendarDate?'selected':''} ${d.date===today?'today':''}" style="--heat:${d.gross?0.06+d.gross/max*0.21:0}" data-calendar-date="${d.date}" ${d.date===today?'aria-current="date"':''} aria-label="${d.date}，消费 ${fmt(d.gross)} 元，收回 ${fmt(d.recovered)} 元，收入 ${fmt(d.income)} 元，${d.rows.length} 笔"><span>${i+1}</span>${d.gross?`<strong>−${calendarAmount(d.gross)}</strong>`:'<strong class="calendar-zero">—</strong>'}${d.recovered?`<small>+${calendarAmount(d.recovered)}<span> 收回</span></small>`:d.income?`<small>+${calendarAmount(d.income)}<span> 收入</span></small>`:''}</button>`).join('')}</div><div class="calendar-legend"><span>消费少</span><i></i><i></i><i></i><i></i><span>消费多</span></div></section><section class="panel day-panel"><div class="panel-heading"><div><h2>${selected.date.slice(5).replace('-',' 月 ')} 日</h2><p class="panel-subtitle">净支出 ¥${fmt(selected.gross-selected.recovered)} · ${selected.rows.length} 笔</p>${selected.rows.length?`<p class="panel-subtitle">消费 ¥${fmt(selected.gross)} · 收回 ¥${fmt(selected.recovered)} · 收入 ¥${fmt(selected.income)}</p>`:''}</div></div><div class="day-records">${selected.rows.length?selected.rows.map(e=>recordLine(e,`<button class="icon-button" data-edit="${esc(e.id)}" aria-label="编辑 ${esc(e.note||e.category)}">${icon('edit')}</button>`)).join(''):empty('这一天还没有记录','点击另一个日期，或记下今天的日常。')}</div><button class="button secondary calendar-add" data-feature="calendar-add">${icon('plus')}记在这一天</button></section></div>${note('内部转账保留在当天明细中，不计入消费、收入或预算。退款和报销按实际到账日冲减支出。')}`;
   }
   function annualView(){
     const year=state.month.slice(0,4),s=F.yearSummary(book(),year),max=Math.max(1,...s.rows.flatMap(r=>[r.income,Math.abs(r.expense)])),positive=Math.max(1,...s.categories.map(c=>Math.abs(c.amount)));
@@ -276,6 +277,16 @@
   });
 
   const rowLabel=row=>`${ui.import.files.length>1?'文件 '+row.file.index+' · ':''}第 ${row.rowNumber} 行`;
+  function addRecovery(entry){
+    const {relatedId,amount}=entry;
+    const totals=ui.import.recovered;
+    if(relatedId)totals.set(relatedId,(totals.get(relatedId)||0)+amount);
+  }
+  function refreshRecoveries(){
+    const preview=ui.import;
+    preview.recovered=new Map(preview.savedRecoveries);
+    for(const row of preview.rows)if(row.selected&&!row.duplicate&&!row.amountError)addRecovery(row.entry);
+  }
   function relationIssue(row){
     if(row.relationWarning)return row.relationWarning;
     const id=row.entry.relatedId;
@@ -284,7 +295,14 @@
     if(!original)return '原支出未导入，请选择原单或解除关联';
     if(original.type!=='expense'||original.kind)return '关联的原单不再是普通支出';
     if(original.date>row.entry.date)return '原支出晚于到账日期';
-    return ui.import.incoming.get(id)?.selected===false?'关联原支出未勾选':'';
+    const source=ui.import.incoming.get(id);
+    if(source&&!source.selected)return '关联原支出未勾选';
+    if(source?.amountError)return '请先修正原支出金额';
+    const selectedAmount=ui.import.recovered.get(id)||0;
+    if(!row.amountError&&selectedAmount+(row.selected?0:row.entry.amount)>original.amount){
+      return '退款与报销合计超过原支出金额';
+    }
+    return '';
   }
   const review=row=>!row.duplicate&&(row.warning||row.lowConfidence||row.amountError||row.editedDuplicate||relationIssue(row));
   const merchantKey=row=>row.merchant&&!row.duplicate&&!row.entry.kind?JSON.stringify([row.merchant,row.entry.type]):null;
@@ -337,7 +355,18 @@
     preview.base=book();
     refreshLookup();
     remapRecoveries(preview);
-    for(const row of preview.rows)if(relationIssue(row))row.selected=false;
+    preview.recovered=new Map();
+    for(const entry of preview.base.entries)addRecovery(entry);
+    preview.savedRecoveries=new Map(preview.recovered);
+    // Reserve the remaining amount for each valid recovery in import order.
+    for(const row of preview.rows){
+      if(!row.selected||!row.entry.relatedId)continue;
+      row.selected=false;
+      if(!relationIssue(row)){
+        row.selected=true;
+        addRecovery(row.entry);
+      }
+    }
     picker.hidden=true;
     $('#import-paste').value='';
     previewPane.hidden=false;
@@ -383,7 +412,8 @@
     return `<option value="">暂不关联</option>${prompt}`+choices.map(e=>{
       const source=incoming.get(e.id);
       const hint=source?`${source.selected?'':'未勾选 · '}${rowLabel(source)} · `:'';
-      return `<option value="${esc(e.id)}" ${e.id===entry.relatedId?'selected':''}>${hint}${e.date} · ${esc(e.note||e.category)} · ¥${fmt(e.amount)}</option>`;
+      const amount=source?.amountError?'金额待核对':'¥'+fmt(e.amount);
+      return `<option value="${esc(e.id)}" ${e.id===entry.relatedId?'selected':''}>${hint}${e.date} · ${esc(e.note||e.category)} · ${amount}</option>`;
     }).join('');
   }
   function rowWarning(row){
@@ -398,6 +428,7 @@
     const explanation=original?'沿用关联支出的分类':row.categoryReason;
     const warning=rowWarning(row);
     const batch=ui.import.merchants.get(merchantKey(row));
+    const kinds={...entryKinds,transfer:e.type==='income'?'内部转账（转入）':'内部转账（转出）'};
     return `<div class="imp-row ${row.duplicate?'imp-blocked':''}" data-row="${i}">
       <label class="imp-check"><input type="checkbox" data-import-select="${i}" aria-label="选择${label}" ${row.selected?'checked':''} ${locked}></label>
       <div class="imp-description">
@@ -411,7 +442,7 @@
           <select id="imp-original-${i}" data-import-related="${i}" aria-label="${label}关联原支出" ${locked}>${importRelatedOptions(row)}</select>
         </div>`:''}
       </div>
-      <select data-import-kind="${i}" aria-label="${label}性质" ${locked}>${Object.entries(entryKinds).map(([v,t])=>`<option value="${v}" ${kind===v?'selected':''}>${t}</option>`).join('')}</select>
+      <select data-import-kind="${i}" aria-label="${label}性质" ${locked}>${Object.entries(kinds).map(([v,t])=>`<option value="${v}" ${kind===v?'selected':''}>${t}</option>`).join('')}</select>
       <div class="imp-category">
         <select data-import-category="${i}" aria-label="${label}分类" ${locked||original?'disabled':''}>${L.categories[categoryType(e)].map(c=>`<option ${c===(original?.category||e.category)?'selected':''}>${c}</option>`).join('')}</select>
         ${batch?.length>1?`<button class="text-button" data-import-batch="${i}">同商户批量修改</button>`:''}
@@ -438,8 +469,10 @@
     }
     $('#imp-stats').innerHTML=[['已选收入',income],['原始支出',paid],['退款与报销',returned],['净支出',paid-returned]]
       .map(([name,total])=>`<div>${name}<strong>${invalid?'—':'¥'+fmt(total)}</strong></div>`).join('');
-    $('#imp-selected').textContent=invalid?`${invalid} 笔已选金额有误`:brokenLinks?`${brokenLinks} 笔原单关联有误，请查看待核对`:
-      `记入${bookName()}${flagged?' · 含 '+flagged+' 笔待核对':''}${transfers?' · '+transfers+' 笔转账不计收支':''}`;
+    const selection=$('#imp-selected');
+    if(invalid)selection.textContent=`${invalid} 笔已选金额有误`;
+    else if(brokenLinks)selection.textContent=`${brokenLinks} 笔原单关联有误，请查看待核对`;
+    else selection.textContent=`记入${bookName()}${flagged?' · 含 '+flagged+' 笔待核对':''}${transfers?' · '+transfers+' 笔转账不计收支':''}`;
     const save=previewPane.querySelector('[data-feature="commit-import"]');
     save.disabled=ui.actionBusy||!!invalid||!!brokenLinks||!count;
     save.textContent=ui.actionBusy?'正在保存…':`确认导入 ${count} 笔`;
@@ -447,6 +480,7 @@
   function renderImport(resetScroll=false,editedRow=null){
     const preview=ui.import;
     if(!preview)return;
+    refreshRecoveries();
     const results=$('#imp-results'),position=resetScroll?0:results.scrollTop;
     const active=document.activeElement;
     const focusKey=active?.getAttribute('aria-label');
@@ -471,23 +505,31 @@
     }
     const labels={all:'全部',review:'待核对',unknown:'分类待定',duplicate:'重复检查',selected:'已选'};
     if(preview.errors.length)labels.errors='无法导入';
-    // An amount change fires on blur, before the next control receives its click.
-    // Preserve the click target unless the edit removes this row from the filter.
-    if(editedRow&&matches.includes(editedRow)){
+    const pages=Math.max(1,Math.ceil(matches.length/pageSize));
+    ui.importPage=Math.min(ui.importPage,pages);
+    const page=ui.importPage,start=(page-1)*pageSize,rows=matches.slice(start,start+pageSize);
+    // Amount changes fire on blur. Keep the pending click target mounted when
+    // the page still contains the same rows, including warnings on peer rows.
+    if(editedRow&&preview.pages===pages&&rows.length===preview.visibleRows.length&&
+        rows.every((row,i)=>row===preview.visibleRows[i])){
       for(const [value,label] of Object.entries(labels)){
         previewPane.querySelector(`[data-import-filter="${value}"]`).textContent=`${label} ${counts[value]}`;
       }
-      const container=results.querySelector(`[data-row="${editedRow.index}"]`);
-      container.querySelector('[data-import-select]').checked=editedRow.selected;
-      container.querySelector('.imp-warning').textContent=rowWarning(editedRow);
+      for(const row of rows){
+        const container=results.querySelector(`[data-row="${row.index}"]`);
+        container.querySelector('[data-import-select]').checked=row.selected;
+        container.querySelector('.imp-warning').textContent=rowWarning(row);
+        if(['refund','reimbursement'].includes(row.entry.kind)){
+          $('#imp-original-'+row.index).innerHTML=importRelatedOptions(row);
+        }
+      }
       updateSummary();
       return;
     }
     $('#imp-tabs').innerHTML=Object.entries(labels).map(([value,name])=>
       `<button data-import-filter="${value}" aria-pressed="${value===filter}">${name} ${counts[value]}</button>`).join('');
-    const pages=Math.max(1,Math.ceil(matches.length/pageSize));
-    ui.importPage=Math.min(ui.importPage,pages);
-    const page=ui.importPage,start=(page-1)*pageSize,rows=matches.slice(start,start+pageSize);
+    preview.pages=pages;
+    preview.visibleRows=rows;
     const pagination=pages>1?`<div class="imp-pages">
       <button data-import-page="${page-1}" ${page===1?'disabled':''}>上一页</button>
       <label>第 <input id="imp-page" type="number" min="1" max="${pages}" value="${page}" aria-label="跳转到第几页"> / ${pages} 页</label>
@@ -507,6 +549,16 @@
     row.entry.category=category;
     row.categoryReason=reason;
     row.lowConfidence=false;
+  }
+  function goToImportPage(page){
+    ui.importPage=Math.max(1,Math.floor(Number(page))||1);
+    renderImport(true);
+    // On short or narrow screens the dialog scrolls instead of the list.
+    if(importDialog.scrollTop>0){
+      const resultsTop=$('#imp-results').getBoundingClientRect().top;
+      const offset=resultsTop-importDialog.getBoundingClientRect().top;
+      if(offset<0)importDialog.scrollTop+=offset;
+    }
   }
   function unlinkImport(row){
     const e=row.entry,prior=ui.import.originals.get(e.relatedId);
@@ -531,17 +583,25 @@
     batch.querySelector('select').focus();
   }
   function checkDuplicate(row){
-    row.editedDuplicate=false;
-    if(row.suspectedDuplicate){
-      row.suspectedDuplicate=false;
-      row.warning=row.baseWarning;
+    // Recheck same-day warnings against the unchanged payments first. The
+    // edited row comes last so it cannot displace a previously safe payment.
+    const {base,incoming}=ui.import,date=row.entry.date;
+    const entries=base.entries.filter(e=>e.date===date),peers=[];
+    for(const other of incoming.values()){
+      if(other===row||other.entry.date!==date)continue;
+      if(other.suspectedDuplicate||other.editedDuplicate)peers.push(other);
+      else entries.push(other.entry);
     }
-    for(const other of ui.import.originals.values()){
-      if(other!==row.entry&&F.maybeDuplicate(row.entry,other)){
-        row.editedDuplicate=true;
-        row.selected=false;
-        break;
-      }
+    peers.push(row);
+    const checks=peers.map(peer=>({entry:{...peer.entry},sourceKey:peer.sourceKey,warning:peer.baseWarning}));
+    F.markDuplicates({rows:checks},{entries});
+    for(const [index,peer] of peers.entries()){
+      const check=checks[index];
+      const collision=!!check.suspectedDuplicate;
+      peer.editedDuplicate=collision&&(peer===row||!!peer.editedDuplicate);
+      peer.suspectedDuplicate=collision&&!peer.editedDuplicate;
+      peer.warning=peer.suspectedDuplicate?check.warning:peer.baseWarning;
+      if(peer===row&&collision)peer.selected=false;
     }
   }
   // Keep the amount field mounted while typing, even on the last page of a filter.
@@ -562,16 +622,14 @@
     }catch{row.amountError=true;}
     el.setAttribute('aria-invalid',String(row.amountError));
     el.nextElementSibling.textContent=row.amountError?'正数，最多两位小数':'';
+    refreshRecoveries();
     updateSummary();
   });
   importDialog.addEventListener('change',event=>{
     const el=event.target;
     if(el.id==='smart-import-file')return void handleImportFile([...el.files]);
     if(!ui.import||ui.actionBusy)return;
-    if(el.id==='imp-page'){
-      ui.importPage=Math.max(1,Math.floor(Number(el.value))||1);
-      return renderImport(true);
-    }
+    if(el.id==='imp-page')return goToImportPage(el.value);
     if(el.dataset.relatedSearch!==undefined)return;
     const container=el.closest('[data-row]');
     if(!container)return;
@@ -587,7 +645,7 @@
       const previousType=categoryType(e);
       if(!['refund','reimbursement'].includes(el.value)&&(e.relatedId||row.relationWarning))unlinkImport(row);
       if(['income','expense'].includes(el.value)){delete e.kind;e.type=el.value;}
-      else{e.kind=el.value;e.type=el.value==='transfer'?'expense':'income';}
+      else{e.kind=el.value;if(e.kind!=='transfer')e.type='income';}
       if(e.kind||e.type!=='expense')delete e.pendingReimbursement;
       if(previousType!==categoryType(e)){
         e.category=F.inferCategory(e.note,categoryType(e));
@@ -690,7 +748,7 @@
       return;
     }
     if(importFilter){ui.import.filter=importFilter;ui.importPage=1;return renderImport(true);}
-    if(importPage){ui.importPage=Number(importPage);return renderImport(true);}
+    if(importPage)return goToImportPage(importPage);
     if(importBatch!==undefined)return batchCategory(Number(importBatch));
     if(importCancel!==undefined){$('#imp-batch').hidden=true;return;}
     if(importApply!==undefined){
@@ -707,7 +765,12 @@
         else if(!row.entry.relatedId&&!row.duplicate&&!review(row))row.selected=true;
       }
       if(feature==='select-safe-import'){
-        for(const row of ui.import.rows)if(row.entry.relatedId&&!row.duplicate&&!review(row))row.selected=true;
+        for(const row of ui.import.rows){
+          if(row.entry.relatedId&&!row.selected&&!row.duplicate&&!review(row)){
+            row.selected=true;
+            addRecovery(row.entry);
+          }
+        }
       }
       renderImport();
     }

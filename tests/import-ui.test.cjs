@@ -329,3 +329,75 @@ test('turning a linked refund into an expense keeps the visible category and req
   assert.equal(posted.relatedId,undefined);
   assert.equal(posted.category,'居家生活');
 });
+
+const returned=(id,relatedId,amount,kind='refund')=>expense(id,amount,{date:'2026-06-01',relatedId,type:'income',kind});
+test('amount changes refresh the visible original and flag a now excessive refund before submission',async()=>{
+  const f=fixture();
+  await f.load(file(L.exportCSV([expense('first',10000),returned('r','first',1200)])));
+  f.change(0,'importAmount','10.001');
+  assert.match(f.$('#imp-original-1').innerHTML,/金额待核对/);
+  f.change(0,'importAmount','10');
+  assert.match(f.$('#imp-original-1').innerHTML,/value="first" selected>[^<]*¥10\.00</);
+  assert.match(f.$('#imp-selected').textContent,/原单关联有误/);
+  await f.forceDisabledSave();
+  assert.match(f.error(),/第 3 行.*超过/);
+  await f.click({importFilter:'review'});
+  assert.match(f.result(),/超过原支出/);
+  f.change(1,'importAmount','10');
+  assert.match(f.result(),/没有符合条件/);
+  await f.save();
+  assert.equal(F.remaining(f.saved(),'first'),0);
+});
+
+test('transfer selection retains the direction of the imported payment',async()=>{
+  for(const type of ['income','expense']){
+    const f=fixture();
+    const original=expense('move',1500,{type,category:type==='income'?'工资薪酬':'餐饮美食'});
+    await f.load(file(L.exportCSV([original])));
+    f.change(0,'importKind','transfer');
+    assert.match(f.result(),type==='income'?/selected>内部转账（转入）/:/selected>内部转账（转出）/);
+    await f.save();
+    const [entry]=L.importCSV(L.exportCSV(f.saved().entries));
+    assert.equal(entry.kind,'transfer');
+    assert.equal(entry.type,type);
+    assert.equal(entry.category,original.category);
+  }
+});
+
+test('resolving a collision refreshes peers without silently selecting them',async()=>{
+  for(const [field,value] of [['importAmount','11'],['importKind','transfer']]){
+    const f=fixture();
+    await f.load(file(L.exportCSV([expense('a',1000),expense('b',1000),expense('c',2000)])));
+    f.change(2,'importSelect',false);
+    f.change(0,field,value);
+    assert.equal(f.count(),'确认导入 1 笔');
+    await f.click({importFilter:'duplicate'});
+    assert.match(f.result(),/没有符合条件/);
+    await f.click({feature:'select-safe-import'});
+    assert.equal(f.count(),'确认导入 3 笔');
+  }
+});
+
+test('existing and newly selected recoveries share one limit during bulk selection and edits',async()=>{
+  const f=fixture([expense('original',10000),returned('old','original',8000)]);
+  await f.load(file(L.exportCSV([returned('large','original',3000),returned('one','original',1500),returned('two','original',800,'reimbursement')])));
+  assert.equal(f.count(),'确认导入 1 笔');
+  await f.click({feature:'select-safe-import'});
+  assert.equal(f.count(),'确认导入 1 笔');
+  await f.click({importFilter:'review'});
+  assert.match(f.result(),/large/);
+  assert.match(f.result(),/two/);
+  assert.doesNotMatch(f.result(),/<strong>one<\/strong>/);
+  f.change(2,'importSelect',true);
+  assert.match(f.$('#imp-selected').textContent,/2 笔原单关联有误/);
+  await f.forceDisabledSave();
+  assert.equal(f.saved(),undefined);
+  f.change(1,'importSelect',false);
+  await f.click({importFilter:'all'});
+  f.change(1,'importAmount','12');
+  await f.click({feature:'select-safe-import'});
+  assert.equal(f.count(),'确认导入 2 笔');
+  await f.save();
+  assert.deepEqual(Array.from(f.saved().entries,e=>e.id),['original','old','one','two']);
+  assert.equal(F.remaining(f.saved(),'original'),0);
+});

@@ -195,9 +195,12 @@
 .claim-row{flex-wrap:wrap}
 .claim-row>div{flex-basis:100%}
 .calendar-week,.calendar-grid{margin-left:15px;margin-right:15px;gap:5px}
-.calendar-day{height:90px;padding:9px 5px}
+.calendar-day{height:auto;min-height:90px;padding:7px 4px;gap:4px;line-height:1.25}
+.calendar-day strong,.calendar-day small{white-space:normal;overflow-wrap:anywhere;letter-spacing:-.045em;font-variant-numeric:tabular-nums}
+.calendar-panel .tag{white-space:nowrap}
 .calendar-day strong{font-size:12px}
-.calendar-day.today>span:after{display:none}
+.calendar-day small span{display:block}
+.calendar-day.today>span:after{content:'';display:inline-block;vertical-align:middle;width:6px;height:6px;border-radius:50%;background:var(--accent)}
 .smart-import-dialog{padding:24px 20px}
 .import-picker{align-items:flex-start;flex-wrap:wrap}
 .import-confirm-bar{flex-wrap:wrap}
@@ -229,7 +232,7 @@
 .annual-month{font-size:12px}
 .annual-chart .panel-heading{align-items:flex-start;flex-wrap:wrap}
 .calendar-week,.calendar-grid{gap:4px;margin-left:11px;margin-right:11px}
-.calendar-day{height:82px;padding:8px 4px;gap:6px}
+.calendar-day{padding-inline:1px;text-align:center}
 .calendar-day small{font-size:12px}
 .calendar-day strong{font-size:12px}
 .calendar-day>span{font-size:12px}
