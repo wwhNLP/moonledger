@@ -90,6 +90,24 @@ test('all sheets are visible for ambiguity checks, more than ten are rejected', 
   await assert.rejects(read(workbook({sheet_count: 11})), /超过 10/);
 });
 
+test('numeric payment cells can round-trip to cents without changing IDs, text or fractional cents', async () => {
+  const header = ['交易时间','金额（元）','收/支','当前状态','交易单号'];
+  const text = value => '<c t="str"><v>' + value + '</v></c>';
+  const num = value => '<c t="n"><v>' + value + '</v></c>';
+  const id = '123456789012345678901234';
+  const row = amount => '<row>' + text('2025-01-31 12:00:00') + amount + text('支出') +
+    text('支付成功') + num(id) + '</row>';
+  const [sheet] = await read(workbook({
+    sheet_xml: '<row>' + text('金额') + text('笔数') + '</row><row>' + header.map(text).join('') + '</row>' +
+      row(num('8.029999999999999')) + row(num('8.031')) + row(num('8.02999999999999')) +
+      row(text('8.029999999999999')) + row(num('1000000000.000'))
+  }));
+  const result = importRows(sheet.rows);
+  assert.deepEqual(result.rows.map(r => [r.entry.amount, r.entry.sourceId]), [[803, id]]);
+  assert.deepEqual(result.errors.map(e => e.rowNumber), [4,5,6,7]);
+  assert.equal(sheet.rows[6][1], '1000000000.000');
+});
+
 test('date serials honor each epoch, fractional last days and time-only formats', async () => {
   const date = (serial, date1904 = false, format = 14) => read(workbook({
     date1904, styles:'<cellXfs><xf numFmtId="' + format + '"/></cellXfs>',

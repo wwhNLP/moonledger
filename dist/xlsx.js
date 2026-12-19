@@ -190,7 +190,7 @@
     return Array.from(children(element, 'r'), run => decodeText(first(run, 't')?.textContent || '')).join('');
   }
 
-  function cellValue(cell, context) {
+  function cellValue(cell, context, isAmount) {
     if (first(cell, 'f')) throw Error('表格包含公式，请将公式粘贴为值，或直接使用支付平台导出的账单。');
     const type = cell.getAttribute('t') ?? 'n';
     const raw = first(cell, 'v')?.textContent || '';
@@ -207,6 +207,13 @@
       if (format) {
         const timestamp = excelDate(raw, context.date1904);
         return format === 'date' && Number.isInteger(Number(raw)) ? timestamp.slice(0, 10) : timestamp;
+      }
+      // Some writers serialize 8.03 as 8.029999999999999. Only shorten
+      // numeric amounts when the two-decimal spelling is the exact same double.
+      if (isAmount && /^(?:0|[1-9]\d{0,8})\.\d{3,}$/.test(raw)) {
+        const amount = Number(raw);
+        const fixed = amount.toFixed(2);
+        if (amount > 0 && amount <= 999999999.99 && Number(fixed) === amount) return fixed;
       }
     }
     return raw; // Keep amounts and long transaction IDs as strings.
@@ -233,12 +240,20 @@
         }
         if (column <= values.length) throw Error(damaged);
         if (column > 80) throw Error('工作表超过 80 列，请使用原始对账文件。');
-        const value = cellValue(cell, context);
+        const value = cellValue(cell, context, context.amountColumn === column);
         if (value.length > 4000) throw Error('单元格文本过长，请使用原始对账文件。');
         context.characters += value.length;
         if (context.characters > 50 * MB) throw Error(tooLarge);
         while (values.length < column - 1) values.push('');
         values.push(value);
+      }
+      // Ignore introductory lines and summary tables that also mention 金额.
+      if (!context.amountColumn && values.some(v => v.includes('额'))) {
+        const header = values.map(v => v.normalize('NFKC').replace(/\s/g, ''));
+        if (header.some(v => /(?:日期|时间)$/.test(v)) &&
+            header.some(v => /^(?:收\/?支|收支类型|收支方向|收入\/支出|类型)$/.test(v))) {
+          context.amountColumn = header.findIndex(v => /^(?:交易)?金额(?:\((?:元|人民币)\))?$/.test(v)) + 1;
+        }
       }
       rows.push(values);
     }
@@ -280,6 +295,7 @@
       if (!target || !/^(?:\/xl\/|\.\/)?worksheets\/[^/]+\.xml$/.test(target)) throw Error(damaged);
       const path = 'xl/' + target.replace(/^(?:\/xl\/|\.\/)/, '');
       const rows = [];
+      context.amountColumn = 0;
       await visitXml(await part(path), 'worksheet', xml => readRows(xml, context, rows));
       // The importer can distinguish unstyled date serials from amounts by column.
       result.push({name: sheet.getAttribute('name') || '工作表', rows, date1904: context.date1904});
