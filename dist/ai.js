@@ -138,8 +138,23 @@
     $('#smart-raw').value = ''; $('#smart-preview').innerHTML = ''; $('#smart-error').textContent = '';
     smart.showModal(); $('#smart-raw').focus();
   }
+  const draftTypes = {
+    '': '请选择性质', expense: '支出', income: '收入', refund: '退款到账',
+    reimbursement: '报销到账', transfer: '内部转账'
+  };
+  function typeOptions(e) {
+    return Object.entries(draftTypes).map(([choice,label]) =>
+      `<option value="${choice}" ${draftChoice(e)===choice?'selected':''}>${label}</option>`
+    ).join('');
+  }
+  function draftChoice(e) {
+    return e.choice ?? (e.hints.includes('待确认')?'':e.type);
+  }
+  function draftCategories(e) {
+    return L.categories[draftChoice(e)==='income'?'income':'expense'];
+  }
   function draftHTML() {
-    $('#smart-preview').innerHTML = !ai.drafts.length ? '' : `<div class="smart-preview-heading"><strong>待确认 · ${ai.drafts.length} 笔</strong><span>${ai.smartMode === 'demo' ? '将记入示例账本' : '将记入我的账本'}</span></div>${ai.drafts.some(e => e.needsReview) ? '<p class="smart-review-note">部分类型或分类不明确，请核对。退款、报销、转账可能不属于实际消费。</p>' : ''}<form id="smart-save-form"><fieldset id="smart-fields" ${ai.smartBusy || ai.saving ? 'disabled' : ''}>${ai.drafts.map((e, i) => `<article class="smart-draft" data-draft-index="${i}"><div class="smart-draft-number"><strong>${String(i + 1).padStart(2, '0')}</strong><button class="icon-button" type="button" data-ai-remove="${i}" aria-label="移除第 ${i + 1} 笔草稿">${icon('x')}</button></div><div class="smart-draft-grid"><label class="field">收支类型<select data-draft-field="type" aria-label="第 ${i + 1} 笔类型"><option value="expense" ${e.type === 'expense' ? 'selected' : ''}>支出</option><option value="income" ${e.type === 'income' ? 'selected' : ''}>收入</option></select></label><label class="field">分类<select data-draft-field="category" aria-label="第 ${i + 1} 笔分类">${L.categories[e.type].map(c => `<option ${c === e.category ? 'selected' : ''}>${c}</option>`).join('')}</select></label><label class="field">金额（元）<input data-draft-field="amount" aria-label="第 ${i + 1} 笔金额" type="number" min="0.01" max="999999999.99" step="0.01" value="${(e.amount / 100).toFixed(2)}" required></label><label class="field">日期<input data-draft-field="date" aria-label="第 ${i + 1} 笔日期" type="date" value="${e.date}" required min="1900-01-01" max="2100-12-31"></label><label class="field smart-note">备注 · 仅在本机<input data-draft-field="note" aria-label="第 ${i + 1} 笔备注" value="${esc(e.note)}" maxlength="100"></label></div></article>`).join('')}${privacyPreview(P.categoryPacket(ai.drafts))}<div class="smart-confirm-bar"><button class="button secondary" type="button" data-ai-action="classify">${icon('sparkles')}${ai.smartBusy ? '正在整理…' : 'AI 辅助分类'}</button><button class="button primary" type="submit" ${ai.saving ? 'disabled' : ''}>确认记入 ${ai.drafts.length} 笔</button></div></fieldset></form><p class="ai-footnote">未配置 AI 也可以直接核对后入账。AI 只辅助分类，不改动本地金额和日期。</p>`;
+    $('#smart-preview').innerHTML = !ai.drafts.length ? '' : `<div class="smart-preview-heading"><strong>待确认 · ${ai.drafts.length} 笔</strong><span>${ai.smartMode === 'demo' ? '将记入示例账本' : '将记入我的账本'}</span></div>${ai.drafts.some(e => e.needsReview) ? '<p class="smart-review-note">请核对账单性质和分类。退款与报销冲减支出，如需关联原单，请在保存后编辑。</p>' : ''}<form id="smart-save-form"><fieldset id="smart-fields" ${ai.smartBusy || ai.saving ? 'disabled' : ''}>${ai.drafts.map((e, i) => `<article class="smart-draft" data-draft-index="${i}"><div class="smart-draft-number"><strong>${String(i + 1).padStart(2, '0')}</strong><button class="icon-button" type="button" data-ai-remove="${i}" aria-label="移除第 ${i + 1} 笔草稿">${icon('x')}</button></div><div class="smart-draft-grid"><label class="field">账单性质<select required data-draft-field="choice" aria-label="第 ${i + 1} 笔类型">${typeOptions(e)}</select></label><label class="field">分类<select data-draft-field="category" aria-label="第 ${i + 1} 笔分类">${draftCategories(e).map(c => `<option ${c === e.category ? 'selected' : ''}>${c}</option>`).join('')}</select></label><label class="field">金额（元）<input data-draft-field="amount" aria-label="第 ${i + 1} 笔金额" type="number" min="0.01" max="999999999.99" step="0.01" value="${(e.amount / 100).toFixed(2)}" required></label><label class="field">日期<input data-draft-field="date" aria-label="第 ${i + 1} 笔日期" type="date" value="${e.date}" required min="1900-01-01" max="2100-12-31"></label><label class="field smart-note">备注 · 仅在本机<input data-draft-field="note" aria-label="第 ${i + 1} 笔备注" value="${esc(e.note)}" maxlength="100"></label></div></article>`).join('')}${privacyPreview(P.categoryPacket(ai.drafts))}<div class="smart-confirm-bar"><button class="button secondary" type="button" data-ai-action="classify">${icon('sparkles')}${ai.smartBusy ? '正在整理…' : 'AI 辅助分类'}</button><button class="button primary" type="submit" ${ai.saving ? 'disabled' : ''}>确认记入 ${ai.drafts.length} 笔</button></div></fieldset></form><p class="ai-footnote">未配置 AI 也可以直接核对后入账。AI 只辅助分类，不改动本地金额和日期。</p>`;
   }
   function syncDrafts(skip = -1) {
     document.querySelectorAll('.smart-draft').forEach(row => {
@@ -165,7 +180,10 @@
         if (!/^T\d+$/.test(item.id) || !drafts[index] || seen.has(item.id) || !L.categories[item.type]?.includes(item.category)) throw Error('AI 分类结果不一致，请手动核对。');
         seen.add(item.id);
       }
-      for (const item of response.result.items) { const draft = drafts[Number(item.id.slice(1))]; draft.type = item.type; draft.category = item.category; }
+      for (const item of response.result.items) { const draft = drafts[Number(item.id.slice(1))];
+        if (draft.hints.includes('待确认') || !['expense','income'].includes(draftChoice(draft))) continue;
+        draft.type = draft.choice = item.type;
+        draft.category = item.category; }
       toast('AI 已整理分类，请核对后入账。');
     } catch (error) { if (smart.open && ai.smartController === controller && ai.drafts === drafts) $('#smart-error').textContent = error.name === 'AbortError' ? '分类已取消或超时，草稿仍保留。' : error.message; }
     finally {
@@ -237,12 +255,18 @@
     questionBox.querySelector('[data-ai-action="prepare"]').disabled = false;
   });
   document.addEventListener('change', event => {
-    if (event.target.matches('[data-draft-field="type"]')) {
+    if (event.target.matches('[data-draft-field="choice"]')) {
       const row = event.target.closest('.smart-draft'), index = Number(row.dataset.draftIndex), type = event.target.value;
-      ai.drafts[index].typeHint = type;
+      const draft = ai.drafts[index];
+      draft.choice = type;
+      draft.typeHint = ['expense','income'].includes(type) ? type : 'unknown';
       const preview = $('#smart-preview .ai-payload');
       if (preview) preview.outerHTML = privacyPreview(P.categoryPacket(ai.drafts));
-      row.querySelector('[data-draft-field="category"]').innerHTML = L.categories[type].map(c => `<option>${c}</option>`).join('');
+      const category = row.querySelector('[data-draft-field="category"]');
+      const previous = category.value;
+      const allowed = draftCategories(draft);
+      category.innerHTML = allowed.map(c => `<option>${c}</option>`).join('');
+      category.value = allowed.includes(previous) ? previous : allowed.at(-1);
     }
   });
   document.addEventListener('submit', event => {
@@ -280,7 +304,7 @@
     try {
       if (state.mode !== ai.smartMode) throw Error('账本已切换，请重新打开一句话记账。');
       syncDrafts();
-      const entries = ai.drafts.map(e => L.validateEntry({ id: L.uid(), date: e.date, amount: e.amount, type: e.type, category: e.category, note: e.note.trim() }));
+      const entries = ai.drafts.map(P.draftEntry);
       ai.saving = true; draftHTML();
       $('#smart-raw').disabled = true; $('[data-ai-action="parse"]').disabled = true;
       if (await commit({ ...book(), entries: [...book().entries, ...entries] }, `已记入 ${entries.length} 笔账单`)) {

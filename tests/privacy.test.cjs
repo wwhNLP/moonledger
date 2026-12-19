@@ -104,3 +104,19 @@ test('two tabs adding different records merge without overwriting, while conflic
   const edit2 = { entries: [{ ...a, amount: 300 }], budgets: {} };
   assert.throws(() => L.mergeChanges(first, edit2, edit1), /另一个页面修改/);
 });
+test('income-only filters cannot produce a misleading expense budget', () => {
+  const b = L.demoBook('2026-09');
+  const q = P.parseQuestion('本月预算', '2026-09');
+  assert.throws(() => P.packet(b, '2026-09', {...q, measure:'income'}), /仅适用于支出/);
+  assert.throws(() => P.packet(b, '2026-09', {...q, categories:['工资薪酬']}), /仅适用于支出/);
+  assert.equal(P.packet(b, '2026-09', q).payload.data.periods[0].expense, L.summarize(b, '2026-09').expense);
+});
+test('an uncertain draft requires a decision and recovered money cannot inflate income', () => {
+  const [draft] = P.parseEntries('收到退款30元', '2026-09-05');
+  assert.throws(() => P.draftEntry(draft), /确认/);
+  const entries = ['refund','reimbursement','transfer'].map(choice =>
+    P.draftEntry({...draft,choice,category:'购物消费'}));
+  const s = L.summarize({entries},'2026-09');
+  assert.equal(s.income,0);
+  assert.equal(s.expense,-6000);
+});

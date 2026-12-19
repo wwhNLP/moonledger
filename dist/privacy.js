@@ -74,6 +74,10 @@
 
   function packet(book, anchor, query = { focus: 'review', months: Array.from({ length: 6 }, (_, i) => L.shiftMonth(anchor, -i)), category: 'all', excludeRent: false }, today = L.localDate()) {
     const measure = query.measure || 'all';
+    if (query.focus === 'budget' && (!['expense', 'all'].includes(measure) ||
+        [query.category, ...(query.categories || [])].some(name => L.categories.income.includes(name)))) {
+      throw Error('预算仅适用于支出，请选择支出类型和对应分类。');
+    }
     const averageUnit = query.averageUnit || 'month';
     const isDaily = query.focus === 'average' && averageUnit === 'day';
     const daysIn = month => new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0).getDate();
@@ -186,10 +190,21 @@
     return entries;
   }
 
+  function draftEntry(draft) {
+    const choice = draft.choice;
+    if (!['expense', 'income', 'refund', 'reimbursement', 'transfer'].includes(choice)) {
+      throw Error('请先确认每笔账单的性质。');
+    }
+    const kind = ['refund', 'reimbursement', 'transfer'].includes(choice) ? choice : 'normal';
+    const type = ['expense', 'transfer'].includes(choice) ? 'expense' : 'income';
+    return L.validateEntry({ id: L.uid(), date: draft.date, amount: draft.amount, type, kind,
+      category: draft.category, note: draft.note.trim() });
+  }
+
   function categoryPacket(entries) {
     return { task: 'categorize', data: { candidates: entries.map((e, i) => ({ id: `T${i}`, hints: [...e.hints], typeHint: e.typeHint })) } };
   }
 
-  root.MoonPrivacy = { parseQuestion, packet, parseEntries, categoryPacket, redactIdentifiers, dateFrom };
+  root.MoonPrivacy = { parseQuestion, packet, parseEntries, draftEntry, categoryPacket, redactIdentifiers, dateFrom };
   if (typeof module !== 'undefined') module.exports = root.MoonPrivacy;
 })(globalThis);
