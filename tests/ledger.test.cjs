@@ -44,3 +44,13 @@ test('six-month demo is valid and all categories reconcile with expense',()=>{
   for(let offset=-5;offset<=0;offset++){const month=L.shiftMonth('2026-09',offset);assert.equal(L.breakdown(demo,month).reduce((a,c)=>a+c.amount,0),L.summarize(demo,month).expense);}
   assert.equal(L.summarize({entries:[],budgets:{}},'2026-09').count,0);
 });
+test('reject ambiguous backup types and normalize payment IDs before deduplication',()=>{
+  assert.throws(()=>L.validateEntry(entry({type:['expense']})),/类型/);
+  const imported = entry({source:'wechat',sourceId:' 001123 '});
+  assert.equal(L.validateEntry(imported).sourceId,'001123');
+  assert.throws(()=>L.validateBook({entries:[imported,{...imported,id:'2',sourceId:'001123'}]}),/重复/);
+});
+test('ambiguous CSV columns never silently change amounts or lose transfers',()=>{
+  assert.throws(()=>L.importCSV('日期,类型,分类,金额, 金额 ,备注\n2026-01-02,支出,居家生活,1,100,茶'),/重复列/);
+  assert.throws(()=>L.importCSV('日期,类型,分类,金额,备注,性质\n2026-01-02,支出,居家生活,1,转出,内部转账'),/缺少账单编号/);
+});
