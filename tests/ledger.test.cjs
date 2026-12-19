@@ -54,3 +54,16 @@ test('ambiguous CSV columns never silently change amounts or lose transfers',()=
   assert.throws(()=>L.importCSV('日期,类型,分类,金额, 金额 ,备注\n2026-01-02,支出,居家生活,1,100,茶'),/重复列/);
   assert.throws(()=>L.importCSV('日期,类型,分类,金额,备注,性质\n2026-01-02,支出,居家生活,1,转出,内部转账'),/缺少账单编号/);
 });
+test('ordinary monthly export keeps the ID for next month’s linked refund',()=>{
+  const original=entry(), refund=entry({id:'back',date:'2026-10-01',kind:'refund',type:'income',relatedId:original.id});
+  const entries=[...L.importCSV(L.exportCSV([original])),...L.importCSV(L.exportCSV([refund]))];
+  assert.deepEqual(L.validateBook({entries}).entries,[original,refund]);
+  assert.equal(L.parseCSV(L.exportCSV([{...original,id:undefined}]))[0].length,5);
+});
+test('malformed backup flags, sources, template dates and repeated edit IDs are rejected',()=>{
+  assert.throws(()=>L.validateEntry(entry({pendingReimbursement:'false'})),/待报销/);
+  assert.throws(()=>L.validateEntry(entry({source:'',sourceId:'123'})),/来源/);
+  assert.throws(()=>L.validateTemplate({...entry(),name:'租金',startMonth:['2026-01'],day:1,active:true}),/开始月份/);
+  const base=L.validateBook({entries:[]});
+  assert.throws(()=>L.mergeChanges(base,{...base,entries:[entry(),entry({amount:999})]},base),/重复/);
+});

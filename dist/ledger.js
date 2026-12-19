@@ -23,6 +23,8 @@
     const entry={id:raw.id||uid(),date:raw.date,type:raw.type,category:raw.category,amount:raw.amount,note:raw.note};
     if(kind!=='normal')entry.kind=kind;
     if(raw.relatedId){if(!recovery||typeof raw.relatedId!=='string'||raw.relatedId.length>100)throw Error('关联账单无效。');entry.relatedId=raw.relatedId;}
+    if(raw.pendingReimbursement!==undefined&&typeof raw.pendingReimbursement!=='boolean')throw Error('待报销标志格式不正确。');
+    if(!raw.source&&(raw.sourceId||raw.sourceEvent))throw Error('缺少账单来源，无法校验重复记录。');
     if(raw.pendingReimbursement){if(raw.type!=='expense'||kind!=='normal')throw Error('仅普通支出可标记待报销。');entry.pendingReimbursement=true;}
     if(raw.source){if(!['wechat','alipay','csv'].includes(raw.source)||typeof raw.sourceId!=='string'||raw.sourceId.length>200)throw Error('账单来源无效。');entry.source=raw.source;entry.sourceId=['/','-','—','无'].includes(raw.sourceId.trim())?'':raw.sourceId.trim();entry.sourceEvent=raw.sourceEvent||(kind==='refund'?`refund:${raw.date}:${raw.amount}`:'payment');if(typeof entry.sourceEvent!=='string'||entry.sourceEvent.length>100||!/^payment$|^refund:[\d T:./-]+$/.test(entry.sourceEvent))throw Error('原始交易事件编号无效。');}
     if(raw.templateId){if(typeof raw.templateId!=='string'||raw.templateId.length>100||!validMonth(raw.templateMonth))throw Error('固定账单来源无效。');entry.templateId=raw.templateId;entry.templateMonth=raw.templateMonth;}
@@ -51,6 +53,7 @@
   }
   function validateTemplate(raw){
     if(!raw||typeof raw!=='object'||typeof raw.id!=='string'||!raw.id||raw.id.length>100||typeof raw.name!=='string'||!raw.name.trim()||raw.name.length>60)throw Error('请填写有效的固定账单名称。');
+    if(!validMonth(raw.startMonth))throw Error('固定账单开始月份无效。');
     const entry=validateEntry({id:raw.id,date:`${raw.startMonth}-01`,type:raw.type,category:raw.category,amount:raw.amount,note:raw.name});
     if(!Number.isInteger(raw.day)||raw.day<1||raw.day>31||typeof raw.active!=='boolean')throw Error('每月日期须为 1—31 日。');
     if(raw.endMonth&&(!validMonth(raw.endMonth)||raw.endMonth<raw.startMonth))throw Error('结束月份不能早于开始月份。');
@@ -69,7 +72,7 @@
     if(rows.length>50000)throw Error('一次最多导入 50,000 笔。');return rows.map((row,i)=>{try{if(row.length!==header.length)throw Error('列数与表头不一致。');const get=k=>(row[header.indexOf(k)]||'').trim().replace(/^'(?=[=+\-@\t\r'])/,'');const note=row[header.indexOf('备注')].replace(/^'(?=[=+\-@\t\r'])/,'');return validateEntry({date:get('日期'),type:({'收入':'income','支出':'expense'})[get('类型')],category:get('分类'),amount:cents(get('金额')),note,...(header.includes('账单编号')?{id:get('账单编号'),kind:({'普通收支':'normal','退款':'refund','报销到账':'reimbursement','内部转账':'transfer'})[get('性质')]||get('性质'),relatedId:get('关联账单'),pendingReimbursement:get('待报销')==='是',source:get('来源'),sourceId:get('来源编号'),sourceEvent:get('来源事件'),templateId:get('模板编号'),templateMonth:get('模板月份')}: {})});}catch(e){throw Error(`第 ${i+2} 行：${e.message}`);}});}
   function exportCSV(entries){
     const escape=value=>{let s=String(value??'');if(/^[=+\-@\t\r']/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';};
-    const extended=entries.some(e=>e.kind||e.pendingReimbursement||e.source||e.templateId);
+    const extended=entries.some(e=>e.id||e.kind||e.pendingReimbursement||e.source||e.templateId);
     const header=['日期','类型','分类','金额','备注',...(extended?['账单编号','性质','关联账单','待报销','来源','来源编号','来源事件','模板编号','模板月份']:[])];
     const names={normal:'普通收支',refund:'退款',reimbursement:'报销到账',transfer:'内部转账'};
     return '\uFEFF'+[header,...entries.map(e=>[e.date,e.type==='income'?'收入':'支出',e.category,(e.amount/100).toFixed(2),e.note,...(extended?[e.id,names[e.kind||'normal'],e.relatedId||'',e.pendingReimbursement?'是':'',e.source||'',e.sourceId||'',e.sourceEvent||'',e.templateId||'',e.templateMonth||'']:[])])].map(row=>row.map(escape).join(',')).join('\r\n');
@@ -78,6 +81,7 @@
     const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
     const baseline=new Map(base.entries.map(e=>[e.id,e]));
     const proposed=new Map(next.entries.map(e=>[e.id,e]));
+    if(proposed.size!==next.entries.length)throw Error('账单编号重复，保存已取消。');
     const merged=new Map(latest.entries.map(e=>[e.id,e]));
     for(const [id,oldEntry]of baseline){
       const replacement=proposed.get(id);
