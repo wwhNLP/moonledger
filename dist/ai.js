@@ -23,6 +23,10 @@
       ai.status = { ...data, available: true };
       if (!response.ok) ai.status.error = data.error;
     } catch (error) { ai.status = { configured: false, available: false, model: 'deepseek-flash' }; }
+    document.querySelectorAll('.sidebar [data-ai-action], .mobile-top [data-ai-action]').forEach(button => {
+      button.hidden = !ai.status.available;
+    });
+    document.body.classList.toggle('has-ai-server', ai.status.available);
     mountCard();
     return ai.status;
   }
@@ -33,6 +37,7 @@
   }
   function cacheKey(prepared) { return JSON.stringify([state.mode, prepared.months, ai.status?.model, prepared.payload]); }
   function mountCard() {
+    if (!ai.status?.available) return;
     const card = document.querySelector('.insight-card');
     if (!card) return;
     const prepared = P.packet(book(), state.month);
@@ -136,8 +141,9 @@
   function draftHTML() {
     $('#smart-preview').innerHTML = !ai.drafts.length ? '' : `<div class="smart-preview-heading"><strong>待确认 · ${ai.drafts.length} 笔</strong><span>${ai.smartMode === 'demo' ? '将记入示例账本' : '将记入我的账本'}</span></div>${ai.drafts.some(e => e.needsReview) ? '<p class="smart-review-note">部分类型或分类不明确，请核对。退款、报销、转账可能不属于实际消费。</p>' : ''}<form id="smart-save-form"><fieldset id="smart-fields" ${ai.smartBusy || ai.saving ? 'disabled' : ''}>${ai.drafts.map((e, i) => `<article class="smart-draft" data-draft-index="${i}"><div class="smart-draft-number"><strong>${String(i + 1).padStart(2, '0')}</strong><button class="icon-button" type="button" data-ai-remove="${i}" aria-label="移除第 ${i + 1} 笔草稿">${icon('x')}</button></div><div class="smart-draft-grid"><label class="field">收支类型<select data-draft-field="type" aria-label="第 ${i + 1} 笔类型"><option value="expense" ${e.type === 'expense' ? 'selected' : ''}>支出</option><option value="income" ${e.type === 'income' ? 'selected' : ''}>收入</option></select></label><label class="field">分类<select data-draft-field="category" aria-label="第 ${i + 1} 笔分类">${L.categories[e.type].map(c => `<option ${c === e.category ? 'selected' : ''}>${c}</option>`).join('')}</select></label><label class="field">金额（元）<input data-draft-field="amount" aria-label="第 ${i + 1} 笔金额" type="number" min="0.01" max="999999999.99" step="0.01" value="${(e.amount / 100).toFixed(2)}" required></label><label class="field">日期<input data-draft-field="date" aria-label="第 ${i + 1} 笔日期" type="date" value="${e.date}" required min="1900-01-01" max="2100-12-31"></label><label class="field smart-note">备注 · 仅在本机<input data-draft-field="note" aria-label="第 ${i + 1} 笔备注" value="${esc(e.note)}" maxlength="100"></label></div></article>`).join('')}${privacyPreview(P.categoryPacket(ai.drafts))}<div class="smart-confirm-bar"><button class="button secondary" type="button" data-ai-action="classify">${icon('sparkles')}${ai.smartBusy ? '正在整理…' : 'AI 辅助分类'}</button><button class="button primary" type="submit" ${ai.saving ? 'disabled' : ''}>确认记入 ${ai.drafts.length} 笔</button></div></fieldset></form><p class="ai-footnote">未配置 AI 也可以直接核对后入账。AI 只辅助分类，不改动本地金额和日期。</p>`;
   }
-  function syncDrafts() {
+  function syncDrafts(skip = -1) {
     document.querySelectorAll('.smart-draft').forEach(row => {
+      if (Number(row.dataset.draftIndex) === skip) return;
       const draft = ai.drafts[Number(row.dataset.draftIndex)];
       row.querySelectorAll('[data-draft-field]').forEach(input => { draft[input.dataset.draftField] = input.dataset.draftField === 'amount' ? L.cents(input.value) : input.value; });
     });
@@ -167,12 +173,18 @@
       if (ai.smartController === controller) { ai.smartBusy = false; ai.smartController = null; if (smart.open) draftHTML(); }
     }
   }
+  $('#smart-raw').addEventListener('input', () => {
+    ai.smartController?.abort();
+    ai.drafts = [];
+    $('#smart-error').textContent = '';
+    draftHTML();
+  });
   smart.addEventListener('close', () => { ai.smartController?.abort(); });
 
   document.addEventListener('click', event => {
     const button = event.target.closest('button'); if (!button) return;
     if (button.dataset.aiShortcut !== undefined) { ai.question = shortcuts[Number(button.dataset.aiShortcut)]; ai.prepared = null; ai.response = null; ai.error = ''; renderAssistant(); return; }
-    if (button.dataset.aiRemove !== undefined) { if (ai.saving) return; try { syncDrafts(); ai.drafts.splice(Number(button.dataset.aiRemove), 1); draftHTML(); } catch (error) { $('#smart-error').textContent = error.message; } return; }
+    if (button.dataset.aiRemove !== undefined) { if (ai.saving) return; try { syncDrafts(Number(button.dataset.aiRemove)); ai.drafts.splice(Number(button.dataset.aiRemove), 1); draftHTML(); } catch (error) { $('#smart-error').textContent = error.message; } return; }
     const action = button.dataset.aiAction;
     if (action === 'open') openAssistant('chat');
     if (action === 'review') openAssistant('review');
@@ -180,7 +192,7 @@
     if (action === 'smart') openSmart();
     if (['tab-review', 'tab-question', 'tab-chat'].includes(action)) {
       void window.MoonChat.stop();
-      ai.controller?.abort(); ai.controller = null; ai.busy = false; ai.tab = action.slice(4); ai.error = ''; ai.response = null;
+      ai.controller?.abort(); ai.controller = null; ai.busy = false; ai.tab = action.slice(4); ai.filterDirty = false; ai.error = ''; ai.response = null;
       ai.prepared = ai.tab === 'review' ? P.packet(book(), state.month) : null;
       if (ai.prepared) ai.response = ai.cache.get(cacheKey(ai.prepared)) || null;
       renderAssistant();
@@ -228,6 +240,8 @@
     if (event.target.matches('[data-draft-field="type"]')) {
       const row = event.target.closest('.smart-draft'), index = Number(row.dataset.draftIndex), type = event.target.value;
       ai.drafts[index].typeHint = type;
+      const preview = $('#smart-preview .ai-payload');
+      if (preview) preview.outerHTML = privacyPreview(P.categoryPacket(ai.drafts));
       row.querySelector('[data-draft-field="category"]').innerHTML = L.categories[type].map(c => `<option>${c}</option>`).join('');
     }
   });
@@ -270,11 +284,17 @@
       ai.saving = true; draftHTML();
       $('#smart-raw').disabled = true; $('[data-ai-action="parse"]').disabled = true;
       if (await commit({ ...book(), entries: [...book().entries, ...entries] }, `已记入 ${entries.length} 笔账单`)) {
-        ai.drafts = []; smart.close(); state.month = entries[0].date.slice(0, 7); render();
-      } else { ai.saving = false; }
+        ai.drafts = []; smart.close(); setMonth(entries[0].date.slice(0, 7));
+      }
     } catch (error) { $('#smart-error').textContent = error.message; }
-    finally { ai.saving = false; $('#smart-raw').disabled = false; $('[data-ai-action="parse"]').disabled = false; if (smart.open) draftHTML(); }
+    finally {
+      const refresh = ai.saving && smart.open;
+      ai.saving = false;
+      if (refresh) draftHTML();
+      $('#smart-raw').disabled = false;
+      $('[data-ai-action="parse"]').disabled = false;
+    }
   });
   mountCard();
-  void loadStatus();
+  if (['127.0.0.1', 'localhost'].includes(location.hostname) && location.protocol === 'http:') void loadStatus();
 })();
