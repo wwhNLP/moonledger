@@ -16,7 +16,7 @@
       if (filter === 'net' ? !['expense', 'recovery'].includes(kind) : filter !== 'all' && filter !== kind) return false;
       if (source !== 'all' && source !== originOf(row)) return false;
       if (category !== 'all' && category !== row.category) return false;
-      return !query || [row.note, row.category, row.date, row.sourceId].some(value => value?.toLowerCase().includes(query));
+      return !query || [row.note, row.category, row.date, row.sourceId, row.legacySourceId].some(value => value?.toLowerCase().includes(query));
     }).reverse().sort((a,b) => b.date.localeCompare(a.date));
   }
   function originOf(row) {

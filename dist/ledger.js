@@ -27,19 +27,70 @@
     if(!raw.source&&(raw.sourceId||raw.sourceEvent))throw Error('缺少账单来源，无法校验重复记录。');
     if(raw.pendingReimbursement){if(raw.type!=='expense'||kind!=='normal')throw Error('仅普通支出可标记待报销。');entry.pendingReimbursement=true;}
     if(raw.source){if(!['wechat','alipay','csv'].includes(raw.source)||typeof raw.sourceId!=='string'||raw.sourceId.length>200)throw Error('账单来源无效。');entry.source=raw.source;entry.sourceId=['/','-','—','无'].includes(raw.sourceId.trim())?'':raw.sourceId.trim();entry.sourceEvent=raw.sourceEvent||(kind==='refund'?`refund:${raw.date}:${raw.amount}`:'payment');if(typeof entry.sourceEvent!=='string'||entry.sourceEvent.length>100||!/^payment$|^refund:[\d T:./-]+$/.test(entry.sourceEvent))throw Error('原始交易事件编号无效。');}
+    if(raw.legacySourceId!==undefined){
+      const previous=raw.legacySourceId;
+      if(!entry.source||raw.sourceId!==''||typeof previous!=='string'||previous.length>200||
+          previous.trim()===previous||['','/','-','—','无'].includes(previous.trim())){
+        throw Error('旧版来源编号无效，请核对原始备份。');
+      }
+      entry.legacySourceId=previous;
+    }
+    if(raw.paymentId!==undefined){
+      const order=raw.paymentId;
+      if(!['wechat','alipay'].includes(entry.source)||entry.sourceEvent!=='refund:0'||!(entry.sourceId||entry.legacySourceId)||
+          typeof order!=='string'||order.length>200||['','/','-','—','无'].includes(order.trim())){
+        throw Error('退款对应的原交易号无效。');
+      }
+      entry.paymentId=order.trim();
+    }
     if(raw.templateId){if(typeof raw.templateId!=='string'||raw.templateId.length>100||!validMonth(raw.templateMonth))throw Error('固定账单来源无效。');entry.templateId=raw.templateId;entry.templateMonth=raw.templateMonth;}
     return entry;
   }
   function uid(){return globalThis.crypto?.randomUUID?.()||`entry-${Date.now()}-${Math.random().toString(36).slice(2)}`;}
+  const sourceKey=(e,id=e.sourceId)=>JSON.stringify([e.source,id,e.sourceEvent]);
+  function restoreBook(raw){
+    // Older books allowed "001" and " 001 " as separate platform events.
+    // Migrate only those collisions. An exact repeat was never a valid book.
+    if(!Array.isArray(raw?.entries)||raw.entries.length>50000||
+        !raw.entries.some(e=>typeof e?.sourceId==='string'&&e.sourceId!==e.sourceId.trim()))return validateBook(raw);
+    const entries=raw.entries.map(validateEntry),seen=new Set(),owners=new Map();
+    for(const [i,e] of entries.entries()){
+      if(!e.sourceId)continue;
+      const original=raw.entries[i].sourceId,oldKey=sourceKey(e,original),key=sourceKey(e);
+      if(seen.has(oldKey))throw Error('同一平台交易已经入账，已阻止重复保存。');
+      seen.add(oldKey);
+      if(!owners.has(key)){owners.set(key,i);continue;}
+      // Prefer the originally unpadded ID as the canonical match for re-imports.
+      const conflict=original===e.sourceId?owners.get(key):i;
+      if(conflict!==i)owners.set(key,i);
+      entries[conflict].legacySourceId=raw.entries[conflict].sourceId;
+      entries[conflict].sourceId='';
+    }
+    return validateBook({...raw,entries});
+  }
   function validateBook(raw){
     if(!raw||!Array.isArray(raw.entries)||raw.entries.length>50000)throw Error('备份必须包含有效账单，最多 50,000 笔。');
     const entries=raw.entries.map(validateEntry),byId=new Map(entries.map(e=>[e.id,e]));
     if(byId.size!==entries.length)throw Error('备份中存在重复账单编号。');
     const returned=new Map(),occurrences=new Set(),sources=new Set();
     for(const e of entries){
-      if(e.sourceId){const key=JSON.stringify([e.source,e.sourceId,e.sourceEvent]);if(sources.has(key))throw Error('同一平台交易已经入账，已阻止重复保存。');sources.add(key);}
+      if(e.sourceId||e.legacySourceId){
+        const key=sourceKey(e,e.sourceId||e.legacySourceId);
+        if(sources.has(key))throw Error('同一平台交易已经入账，已阻止重复保存。');
+        sources.add(key);
+      }
       if(e.relatedId){const original=byId.get(e.relatedId);if(!original||original.type!=='expense'||original.kind)throw Error('关联的原支出不存在，或不是普通支出。请先处理关联的退款或报销记录。');if(e.date<original.date)throw Error('到账日期不能早于原支出。');e.category=original.category;returned.set(original.id,(returned.get(original.id)||0)+e.amount);if(returned.get(original.id)>original.amount)throw Error('退款与报销合计不能超过原支出金额。');}
       if(e.templateId){const key=JSON.stringify([e.templateId,e.templateMonth]);if(occurrences.has(key))throw Error('这个月的固定账单已经入账，请刷新后查看。');occurrences.add(key);}
+    }
+    // Keep blocking a repeated import even after the user removes the original.
+    for(const e of entries){
+      if(!e.legacySourceId)continue;
+      const id=e.legacySourceId.trim(),key=sourceKey(e,id);
+      if(!sources.has(key)){
+        e.sourceId=id;
+        delete e.legacySourceId;
+        sources.add(key);
+      }
     }
     const budgets={};
     if(raw.budgets!==undefined&&raw.budgets!==null){if(typeof raw.budgets!=='object'||Array.isArray(raw.budgets))throw Error('预算格式不正确。');for(const [month,amount]of Object.entries(raw.budgets)){if(!validMonth(month)||!Number.isSafeInteger(amount)||amount<0||amount>99999999999)throw Error('预算月份或金额无效。');budgets[month]=amount;}}
@@ -118,11 +169,12 @@
     return {entries,budgets};
   }
   function parseCSV(text){const rows=[];let row=[],field='',quoted=false,closed=false;const s=text.replace(/^\uFEFF/,'');for(let i=0;i<s.length;i++){const c=s[i];if(quoted){if(c==='"'){if(s[i+1]==='"'){field+='"';i++;}else{quoted=false;closed=true;}}else field+=c;}else if(c==='"'){if(field||closed)throw Error('CSV 引号格式不正确。');quoted=true;}else if(c===','||c==='\n'||c==='\r'){row.push(field);field='';closed=false;if(c!==','){if(c==='\r'&&s[i+1]==='\n')i++;if(row.some(v=>v.trim()))rows.push(row);row=[];}}else{if(closed)throw Error('CSV 引号后有多余字符。');field+=c;}}if(quoted)throw Error('CSV 中存在未闭合的引号。');if(field||row.length||closed){row.push(field);if(row.some(v=>v.trim()))rows.push(row);}return rows;}
-  function importCSV(text){const rows=parseCSV(text);const header=rows.shift()?.map(c=>c.trim());const expected=['日期','类型','分类','金额','备注'];if(!header||expected.some(c=>!header.includes(c)))throw Error('CSV 缺少表头，请使用「日期、类型、分类、金额、备注」。');if(new Set(header).size!==header.length)throw Error('CSV 表头存在重复列，请核对后重试。');
-    const extra=['性质','关联账单','待报销','来源','来源编号','来源事件','模板编号','模板月份'];
+  function importCSV(text,rowNumbers=[]){const rows=parseCSV(text);const header=rows.shift()?.map(c=>c.trim());const expected=['日期','类型','分类','金额','备注'];if(!header||expected.some(c=>!header.includes(c)))throw Error('CSV 缺少表头，请使用「日期、类型、分类、金额、备注」。');if(new Set(header).size!==header.length)throw Error('CSV 表头存在重复列，请核对后重试。');
+    const extra=['性质','关联账单','待报销','来源','来源编号','来源事件','模板编号','模板月份','旧版来源编号','原交易号'];
     if(!header.includes('账单编号')&&extra.some(k=>header.includes(k)))throw Error('扩展 CSV 缺少账单编号，请重新导出账单。');
     if(header.includes('账单编号')&&!header.includes('性质'))throw Error('扩展 CSV 缺少性质列，请重新导出账单。');
     if(header.includes('来源编号')!==header.includes('来源'))throw Error('CSV 的交易来源和来源编号列必须同时提供，才能校验重复记录。');
+    if(header.includes('模板月份')!==header.includes('模板编号'))throw Error('CSV 的模板编号和模板月份列必须同时提供。');
     if(rows.length>50000)throw Error('一次最多导入 50,000 笔。');
     return rows.map((row,i)=>{
       try{
@@ -131,27 +183,37 @@
         // two purchases, so undo spreadsheet escaping before any normalization.
         const exact=k=>(row[header.indexOf(k)]||'').replace(/^'(?=[=+\-@\t\r'])/,'');
         const get=k=>exact(k).trim();
-        const kind=get('性质');
-        if(header.includes('性质')&&!kind)throw Error('扩展 CSV 的账单性质不能为空。');
+        const extended=header.includes('账单编号'),label=get('性质');
+        const kind=({'普通收支':'normal','退款':'refund','报销到账':'reimbursement','内部转账':'transfer'})[label]||label;
+        if(extended&&!get('账单编号'))throw Error('扩展 CSV 的账单编号不能为空。');
+        if(extended&&!kind)throw Error('扩展 CSV 的账单性质不能为空。');
+        if(!['','是','否'].includes(get('待报销')))throw Error('待报销只能填「是」「否」或留空。');
+        if(['refund','reimbursement'].includes(kind)&&!header.includes('关联账单'))throw Error('退款或报销缺少关联账单列。');
+        if(kind==='refund'&&get('来源')&&!get('来源事件'))throw Error('平台退款缺少来源事件，无法区分多笔退款。');
+        if(get('模板月份')&&!get('模板编号'))throw Error('模板月份对应的模板编号不能为空。');
         return validateEntry({
           date:get('日期'),type:({'收入':'income','支出':'expense'})[get('类型')],
           category:get('分类'),amount:cents(get('金额')),note:exact('备注'),
-          ...(header.includes('账单编号')?{
-            id:exact('账单编号'),kind:({'普通收支':'normal','退款':'refund','报销到账':'reimbursement','内部转账':'transfer'})[kind]||kind,
+          ...(extended?{
+            id:exact('账单编号'),kind,
             relatedId:exact('关联账单'),pendingReimbursement:get('待报销')==='是',
             source:get('来源'),sourceId:get('来源编号'),sourceEvent:get('来源事件'),
+            legacySourceId:exact('旧版来源编号')||undefined,paymentId:exact('原交易号')||undefined,
             templateId:exact('模板编号'),templateMonth:get('模板月份')
-          }:{})
+          }:{source:'csv',sourceId:''})
         });
-      }catch(e){throw Error(`第 ${i+2} 行：${e.message}`);}
+      }catch(e){throw Error(`第 ${rowNumbers[i]??i+2} 行：${e.message}`);}
     });
   }
   function exportCSV(entries){
     const escape=value=>{let s=String(value??'');if(/^[=+\-@\t\r']/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';};
     const extended=entries.some(e=>e.id||e.kind||e.pendingReimbursement||e.source||e.templateId);
-    const header=['日期','类型','分类','金额','备注',...(extended?['账单编号','性质','关联账单','待报销','来源','来源编号','来源事件','模板编号','模板月份']:[])];
+    const extras=[];
+    if(entries.some(e=>e.legacySourceId))extras.push(['旧版来源编号','legacySourceId']);
+    if(entries.some(e=>e.paymentId))extras.push(['原交易号','paymentId']);
+    const header=['日期','类型','分类','金额','备注',...(extended?['账单编号','性质','关联账单','待报销','来源','来源编号','来源事件','模板编号','模板月份']:[]),...extras.map(([name])=>name)];
     const names={normal:'普通收支',refund:'退款',reimbursement:'报销到账',transfer:'内部转账'};
-    return '\uFEFF'+[header,...entries.map(e=>[e.date,e.type==='income'?'收入':'支出',e.category,(e.amount/100).toFixed(2),e.note,...(extended?[e.id,names[e.kind||'normal'],e.relatedId||'',e.pendingReimbursement?'是':'',e.source||'',e.sourceId||'',e.sourceEvent||'',e.templateId||'',e.templateMonth||'']:[])])].map(row=>row.map(escape).join(',')).join('\r\n');
+    return '\uFEFF'+[header,...entries.map(e=>[e.date,e.type==='income'?'收入':'支出',e.category,(e.amount/100).toFixed(2),e.note,...(extended?[e.id,names[e.kind||'normal'],e.relatedId||'',e.pendingReimbursement?'是':'',e.source||'',e.sourceId||'',e.sourceEvent||'',e.templateId||'',e.templateMonth||'']:[]),...extras.map(([,key])=>e[key]||'')])].map(row=>row.map(escape).join(',')).join('\r\n');
   }
   function mergeChanges(base,next,latest){
     const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -192,6 +254,6 @@
     const ignoredDuplicates=Object.keys(mergeMap(asSetMap(base.ignoredDuplicates),asSetMap(next.ignoredDuplicates??base.ignoredDuplicates),asSetMap(latest.ignoredDuplicates),'重复账单确认'));
     return validateBook({entries:[...merged.values()],budgets,categoryBudgets,recurring,ignoredDuplicates});
   }
-  root.Ledger={categories,colors,localDate,monthNow,shiftMonth,validMonth,validDate,cents,validateEntry,validateBook,validateTemplate,uid,forMonth,accountingEntries,summarize,breakdown,demoBook,parseCSV,importCSV,exportCSV,mergeChanges};
+  root.Ledger={categories,colors,localDate,monthNow,shiftMonth,validMonth,validDate,cents,validateEntry,restoreBook,validateBook,validateTemplate,uid,forMonth,accountingEntries,summarize,breakdown,demoBook,parseCSV,importCSV,exportCSV,mergeChanges};
   if(typeof module!=='undefined')module.exports=root.Ledger;
 })(globalThis);

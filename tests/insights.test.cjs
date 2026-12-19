@@ -4,6 +4,14 @@ const L = require('../dist/ledger.js');
 const I = require('../dist/insights.js');
 const P = require('../dist/privacy.js');
 const month = '2024-02';
+test('imported five-column template rows belong to the CSV filter and extended exports preserve manual origin',()=>{
+  const sample={date:month+'-01',type:'expense',category:'餐饮美食',amount:2800,note:'午餐'};
+  const imported=L.importCSV(L.exportCSV([sample]));
+  const manual=L.importCSV(L.exportCSV([{...sample,id:'manual'}]));
+  const saved=L.validateBook({entries:[...imported,...manual]});
+  assert.deepEqual(I.selectRows(saved,{month,source:'csv'}),imported);
+  assert.deepEqual(I.selectRows(saved,{month,source:'manual'}),manual);
+});
 const day = (id, date, amount, extra={}) => ({id,date,amount,type:'expense',category:'餐饮美食',note:'',...extra});
 const book = L.validateBook({entries:[
   day('a','2024-01-31',4000,{category:'购物消费'}),

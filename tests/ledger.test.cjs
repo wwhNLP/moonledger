@@ -121,3 +121,85 @@ test('demo book respects the lower bound of the date range including budget mont
   assert.deepEqual(Object.keys(january.budgets),['1900-01']);
   assert.ok(january.entries.length>0&&january.entries.every(e=>e.date.startsWith('1900-01')));
 });
+
+test('only restore migrates distinct legacy whitespace variants without losing rows or future deduplication',()=>{
+  const plain=entry({id:'a',source:'wechat',sourceId:'001123'});
+  const padded=entry({...plain,id:'b',sourceId:' 001123 ',amount:250});
+  for(const entries of [[plain,padded],[padded,plain]]){
+    const raw={entries};
+    assert.throws(()=>L.validateBook(raw),/重复/);
+    const migrated=L.restoreBook(raw);
+    assert.equal(migrated.entries.length,2);
+    assert.equal(L.summarize(migrated,'2026-09').expense,350);
+    assert.equal(migrated.entries.find(e=>e.id==='a').sourceId,plain.sourceId);
+    const flagged=migrated.entries.find(e=>e.id==='b');
+    assert.equal(flagged.sourceId,'');
+    assert.equal(flagged.legacySourceId,padded.sourceId);
+    assert.equal(padded.sourceId,' 001123 ');
+    assert.deepEqual(L.restoreBook(JSON.parse(JSON.stringify(migrated))),migrated);
+    assert.deepEqual(L.validateBook({entries:L.importCSV(L.exportCSV(migrated.entries))}),migrated);
+    assert.throws(()=>L.validateBook({entries:[...migrated.entries,{...plain,id:'new'}]}),/重复/);
+    const retained=L.validateBook({entries:[flagged]});
+    assert.equal(retained.entries[0].sourceId,plain.sourceId);
+    assert.equal(retained.entries[0].legacySourceId,undefined);
+  }
+  assert.throws(()=>L.restoreBook({entries:[plain,padded,{...padded,id:'same'}]}),/重复/);
+  assert.throws(()=>L.restoreBook({entries:[plain,{...plain,id:'same'}]}),/重复/);
+  const unrelated=L.restoreBook({entries:[plain,{...padded,source:'alipay'}]});
+  assert.ok(unrelated.entries.every(e=>!e.legacySourceId&&e.sourceId==='001123'));
+  assert.equal(L.parseCSV(L.exportCSV(unrelated.entries))[0].includes('旧版来源编号'),false);
+});
+
+test('invalid migration fields cannot disguise an active source ID',()=>{
+  const raw=entry({source:'wechat',sourceId:''});
+  for(const legacySourceId of [null,12,'','order','   ',' / ',' '+'x'.repeat(200)]){
+    assert.throws(()=>L.validateEntry({...raw,legacySourceId}),/旧版来源编号/);
+  }
+  assert.throws(()=>L.validateEntry({...raw,sourceId:'a',legacySourceId:' a '}),/旧版来源编号/);
+  assert.throws(()=>L.validateEntry(entry({legacySourceId:' a '})),/旧版来源编号/);
+});
+
+test('a dedicated refund number and its original payment number survive CSV and JSON round trips',()=>{
+  const raw=entry({type:'income',kind:'refund',source:'alipay',sourceId:'refund-A',sourceEvent:'refund:0',paymentId:'000136'});
+  const valid=L.validateBook({entries:[raw]});
+  assert.deepEqual(L.restoreBook(JSON.parse(JSON.stringify(valid))),valid);
+  assert.deepEqual(L.importCSV(L.exportCSV([raw])),[raw]);
+  assert.equal(L.parseCSV(L.exportCSV([entry()]))[0].includes('原交易号'),false);
+  for(const override of [{source:'csv'},{sourceId:''},{sourceEvent:'payment'},{paymentId:false},{paymentId:' '},{paymentId:'x'.repeat(201)}]){
+    assert.throws(()=>L.validateEntry({...raw,...override}),/原交易号/);
+  }
+});
+
+function changedColumn(entries,name,value){
+  const [header,...rows]=L.parseCSV(L.exportCSV(entries));
+  const index=header.indexOf(name);
+  assert.ok(index>=0);
+  if(value===undefined){
+    for(const row of [header,...rows])row.splice(index,1);
+  }else rows[0][index]=value;
+  return [header,...rows].map(row=>row.join(',')).join('\n');
+}
+test('extended CSV flags and IDs report invalid cells at the original worksheet line',()=>{
+  for(const id of ['','  ']){
+    assert.throws(()=>L.importCSV(changedColumn([entry()],'账单编号',id),[37]),/第 37 行.*账单编号/);
+  }
+  const pending=[entry({pendingReimbursement:true})];
+  for(const invalid of ['true','1','未知'])assert.throws(()=>L.importCSV(changedColumn(pending,'待报销',invalid)),/第 2 行.*待报销/);
+  for(const valid of ['', '否'])assert.equal(L.importCSV(changedColumn(pending,'待报销',valid))[0].pendingReimbursement,undefined);
+  assert.equal(L.importCSV(L.exportCSV(pending))[0].pendingReimbursement,true);
+});
+
+test('CSV cannot silently discard refund links, platform event numbers or recurring identities',()=>{
+  for(const kind of ['refund','reimbursement']){
+    const row=entry({type:'income',kind,relatedId:'original'});
+    assert.throws(()=>L.importCSV(changedColumn([row],'关联账单')),/关联账单/);
+    assert.equal(L.importCSV(changedColumn([row],'关联账单',''))[0].relatedId,undefined);
+  }
+  const rows=['10','15'].map(hour=>entry({id:hour,kind:'refund',type:'income',
+    source:'wechat',sourceId:'order',sourceEvent:`refund:2026-09-12:${hour}:00:00:100`}));
+  assert.deepEqual(L.importCSV(L.exportCSV(rows)),rows);
+  for(const value of [undefined,'',' '])assert.throws(()=>L.importCSV(changedColumn(rows,'来源事件',value)),/来源事件/);
+  const plan=[entry({templateId:'fixed',templateMonth:'2026-09'})];
+  for(const field of ['模板编号','模板月份'])assert.throws(()=>L.importCSV(changedColumn(plan,field)),/模板编号/);
+  assert.throws(()=>L.importCSV(changedColumn(plan,'模板编号','')),/模板编号/);
+});
