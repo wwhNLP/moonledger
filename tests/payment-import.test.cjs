@@ -388,3 +388,46 @@ test('an unquoted thousands separator cannot silently turn 1,234.56 into 1 yuan'
   assert.throws(()=>parse([...transaction(),'unexpected']),/列数/);
   assert.equal(parse([...transaction(),'','']).rows[0].entry.amount,1240);
 });
+test('resolving an unsourced local ID restores platform duplicate detection without overwriting edits',()=>{
+  const row=transaction();
+  const original=parse(row).rows[0].entry;
+  const local={...original,note:'改过的备注'};
+  delete local.source;delete local.sourceId;delete local.sourceEvent;
+  const merged=F.mergeBackup(book(local),book(original));
+  assert.equal(merged.added,0);
+  assert.equal(local.source,undefined);
+  assert.equal(merged.next.entries[0].note,local.note);
+  const again=check(parse(row),merged.next.entries).rows[0];
+  assert.ok(again.duplicate&&!again.selected);
+  assert.equal(again.duplicateOf,original.id);
+  const other={...local,source:'alipay',sourceId:''};
+  assert.throws(()=>F.mergeBackup(book(other),book(original)),/交易来源/);
+});
+test('Excel fractional days round to the nearest event second without changing the posting date',()=>{
+  const row=交易时间=>transaction({交易时间,交易类型:'退款','收/支':'收入',当前状态:'退款成功'});
+  const fromExcel=parse(row('45658.49999999')).rows[0].entry;
+  const fromText=parse(row('2025-01-01 12:00:00')).rows[0].entry;
+  assert.equal(fromExcel.sourceEvent,fromText.sourceEvent);
+  assert.equal(F.mergeBackup(book(fromExcel),book(fromText)).added,0);
+  assert.equal(parse(row('45658.99999999')).rows[0].entry.sourceEvent,'refund:2025-01-01:23:59:59:1240');
+  assert.equal(parse(row('45658.00000001')).rows[0].entry.sourceEvent,'refund:2025-01-01:00:00:00:1240');
+});
+test('dismissals survive remapping the original and related IDs, but edits require fresh confirmation',()=>{
+  const a=payment('A','x'),b=payment('B','x'),c=payment('C','y');
+  const r1=refund('R1','A'),r2=refund('R2','C');
+  const incoming={...book(a,c,r1,r2),ignoredDuplicates:[F.duplicateKey(a,c),F.duplicateKey(r1,r2)]};
+  const restored=F.mergeBackup(book(b),incoming).next;
+  assert.deepEqual(restored.ignoredDuplicates,[F.duplicateKey(b,c),F.duplicateKey({...r1,relatedId:'B'},r2)]);
+  assert.deepEqual(F.duplicatePairs(restored),[]);
+  assert.deepEqual(F.mergeBackup(restored,incoming).next.ignoredDuplicates,restored.ignoredDuplicates);
+  const edited=F.mergeBackup(book({...b,note:'已核对'}),incoming).next;
+  assert.equal(F.duplicatePairs(edited).length,1);
+  const changed=F.mergeBackup(book({...b,category:'居家生活'}),incoming).next;
+  assert.deepEqual(changed.ignoredDuplicates,[]);
+  assert.equal(F.duplicatePairs(changed).length,2);
+});
+test('amount columns use one-based worksheet indexes and ignore non-transaction metadata',()=>{
+  assert.equal(F.amountColumn(['金额','摘要']),0);
+  assert.equal(F.amountColumn(['交易日期','收/支','交易金额（元）']),3);
+  assert.equal(F.amountColumn(['金额','日期','类型','分类','备注']),1);
+});

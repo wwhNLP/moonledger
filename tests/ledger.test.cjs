@@ -79,3 +79,45 @@ test('reject extended files missing a transfer kind, retaining plain five-column
   assert.throws(()=>L.importCSV(csv.replace('"内部转账"','""')),/性质不能为空/);
   assert.equal(L.importCSV('日期,类型,分类,金额,备注\n2026-09-01,支出,餐饮美食,1,午餐').length,1);
 });
+test('CSV preserves opaque purchase, recovery and template IDs including surrounding spaces',()=>{
+  const entries=[
+    entry({id:'a',category:'居家生活'}),entry({id:' a ',templateId:' +plan ',templateMonth:'2026-09'}),
+    entry({id:"'=refund ",date:'2026-10-01',kind:'refund',type:'income',relatedId:' a '})
+  ];
+  const csv=L.exportCSV(entries);
+  const restored=L.validateBook({entries:L.importCSV(csv)});
+  assert.deepEqual(restored.entries,entries);
+  assert.equal(L.breakdown(restored,'2026-10')[0].name,'餐饮美食');
+});
+test('both source headers are required together, but an unknown individual order ID remains valid',()=>{
+  const rows=L.parseCSV(L.exportCSV([entry({source:'wechat',sourceId:'X'})]));
+  for(const key of ['来源','来源编号']){
+    const broken=rows.map(row=>row.filter((_,i)=>i!==rows[0].indexOf(key)).join(',')).join('\n');
+    assert.throws(()=>L.importCSV(broken),/来源/);
+  }
+  const unknown=L.importCSV(L.exportCSV([entry({source:'wechat',sourceId:''})]));
+  assert.equal(unknown[0].source,'wechat');
+  assert.equal(unknown[0].sourceId,'');
+});
+test('an absent legacy kind is valid while false, zero, null and empty values are rejected',()=>{
+  const legacy={entries:[entry()],budgets:null,categoryBudgets:null,recurring:null,ignoredDuplicates:null};
+  assert.deepEqual(L.validateBook(legacy).entries,[entry()]);
+  for(const kind of [false,0,null,''])assert.throws(()=>L.validateBook({entries:[entry({kind})]}),/性质/);
+});
+test('concurrent merges preserve template IDs that coincide with inherited object properties',()=>{
+  const base=L.validateBook({entries:[]});
+  const recurring=['__proto__','constructor','toString'].map(id=>({
+    id,name:'计划',day:1,type:'expense',category:'餐饮美食',amount:100,startMonth:'2026-01',endMonth:'',active:true
+  }));
+  const saved=L.mergeChanges(base,{...base,recurring},base);
+  assert.deepEqual(saved.recurring,recurring);
+  const edited=saved.recurring.map(t=>({...t,amount:200}));
+  assert.deepEqual(L.mergeChanges(saved,{...saved,recurring:edited},saved).recurring,edited);
+  assert.deepEqual(L.mergeChanges(saved,base,saved).recurring,[]);
+  assert.throws(()=>L.mergeChanges(saved,base,{...saved,recurring:edited}),/固定账单模板/);
+});
+test('demo book respects the lower bound of the date range including budget months',()=>{
+  const january=L.validateBook(L.demoBook('1900-01'));
+  assert.deepEqual(Object.keys(january.budgets),['1900-01']);
+  assert.ok(january.entries.length>0&&january.entries.every(e=>e.date.startsWith('1900-01')));
+});

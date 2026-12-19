@@ -117,11 +117,12 @@
     }
     if(/^\d{5}(?:\.\d+)?$/.test(value)||(date1904&&/^\d{1,4}(?:\.\d+)?$/.test(value))){
       const [day,fraction='0']=value.split('.');
-      const ms=Math.min(86399999,Math.round(Number(`0.${fraction}`)*86400000));
+      // Match the precision of CSV events, without changing the posting day.
+      const seconds=Math.min(86399,Math.round(Number(`0.${fraction}`)*86400));
       const epoch=date1904?Date.UTC(1904,0,1):Date.UTC(1899,11,30);
-      const iso=new Date(epoch+Number(day)*86400000+ms).toISOString();
+      const iso=new Date(epoch+Number(day)*86400000+seconds*1000).toISOString();
       const date=iso.slice(0,10);
-      if(L.validDate(date))return {date,time:ms?iso.slice(11,19):''};
+      if(L.validDate(date))return {date,time:/[1-9]/.test(fraction)?iso.slice(11,19):''};
     }
     throw Error('无法识别交易日期或时间，请核对原文件。');
   }
@@ -141,6 +142,10 @@
     const keys=new Set(row.map(normalized));
     return ['date','amount','direction'].every(key=>columnAliases[key].some(name=>keys.has(name)))||
       ['日期','类型','分类','金额'].every(name=>keys.has(name));
+  }
+  function amountColumn(row){
+    if(!isHeader(row))return 0;
+    return row.findIndex(cell=>columnAliases.amount.includes(normalized(cell)))+1;
   }
   function platformOf(header){
     if(header.includes('微信支付订单号'))return 'wechat';
@@ -347,6 +352,28 @@
     }
     return preview;
   }
+  function mergeDismissals(current,incoming,remap,entries){
+    const ignored=new Set(current.ignoredDuplicates);
+    if(!incoming.ignoredDuplicates.length)return [...ignored];
+    const byId=new Map(entries.map(e=>[e.id,e])),translated=new Map();
+    for(const e of incoming.entries){
+      const id=remap.get(e.id)||e.id,relatedId=remap.get(e.relatedId)||e.relatedId;
+      const local=byId.get(id);
+      // A linked recovery takes the surviving purchase's category on validation.
+      const category=byId.get(local.relatedId)?.category||local.category;
+      if(fingerprint({...e,id,relatedId})===fingerprint({...local,category})){
+        translated.set(fingerprint(e),local);
+      }
+    }
+    for(const key of incoming.ignoredDuplicates){
+      let pair;
+      try{pair=JSON.parse(key);}catch{continue;}
+      if(!Array.isArray(pair)||pair.length!==2)continue;
+      const [a,b]=pair.map(value=>translated.get(value));
+      if(a&&b&&a!==b)ignored.add(duplicateKey(a,b));
+    }
+    return [...ignored];
+  }
   function mergeBackup(current,incoming){
     current=L.validateBook(current);incoming=L.validateBook(incoming);
     const ids=new Map(current.entries.map(e=>[e.id,e]));
@@ -365,6 +392,12 @@
         throw Error('备份中的账单编号与平台交易号冲突，请先核对。');
       }
       if(dayKey(e)!==dayKey(match))throw Error(`${e.date} 同一编号的金额、日期或收支性质不一致，请核对后再合并。`);
+      if(key&&!sourceKey(match)){
+        if(match.source&&match.source!==e.source)throw Error('同一账单编号的交易来源不一致，请先核对。');
+        // validateBook created a private copy. Keep the local edits and recover
+        // the order identity so future platform imports can detect the payment.
+        Object.assign(match,{source:e.source,sourceId:e.sourceId,sourceEvent:e.sourceEvent});
+      }
       remap.set(e.id,match.id);
       used.add(match.id);
     }
@@ -420,9 +453,10 @@
     for(const e of additions)if(e.relatedId)e.relatedId=remap.get(e.relatedId)||e.relatedId;
     const categoryBudgets={...incoming.categoryBudgets};for(const [month,values]of Object.entries(current.categoryBudgets))categoryBudgets[month]={...categoryBudgets[month],...values};
     const recurring=[...current.recurring,...incoming.recurring.filter(t=>!current.recurring.some(old=>old.id===t.id))];
-    const next=L.validateBook({...current,entries:[...current.entries,...additions],budgets:{...incoming.budgets,...current.budgets},categoryBudgets,recurring,ignoredDuplicates:[...new Set([...current.ignoredDuplicates,...incoming.ignoredDuplicates])]});
+    const entries=[...current.entries,...additions];
+    const next=L.validateBook({...current,entries,budgets:{...incoming.budgets,...current.budgets},categoryBudgets,recurring,ignoredDuplicates:mergeDismissals(current,incoming,remap,entries)});
     return {next,added:additions.length,skipped:incoming.entries.length-additions.length};
   }
-  root.MoonFeatures={kindNames,sourceKey,inferCategory,remaining,pendingClaims,occurrences,templateDate,templateEntry,fingerprint,duplicateKey,duplicatePairs,yearSummary,budgetRows,importRows,importText,markDuplicates,maybeDuplicate,mergeBackup};
+  root.MoonFeatures={kindNames,sourceKey,inferCategory,remaining,pendingClaims,occurrences,templateDate,templateEntry,fingerprint,duplicateKey,duplicatePairs,yearSummary,budgetRows,amountColumn,importRows,importText,markDuplicates,maybeDuplicate,mergeBackup};
   if(typeof module!=='undefined')module.exports=root.MoonFeatures;
 })(globalThis);
