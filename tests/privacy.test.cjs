@@ -75,15 +75,27 @@ test('explicit month comparisons and multiple categories retain their complete s
   assert.throws(() => P.parseQuestion('2026年13月支出多少', '2026-09'));
 });
 test('expense-only questions do not send income values', () => {
-  const packet = P.packet(L.demoBook('2026-09'), '2026-09', P.parseQuestion('这个月花了多少？', '2026-09')).payload;
+  const entries = [
+    { id: 'meal', date: '2026-09-01', type: 'expense', category: '餐饮美食', amount: 3800, note: '午餐' },
+    { id: 'salary', date: '2026-09-02', type: 'income', category: '工资薪酬', amount: 9876543, note: '工资' }
+  ];
+  const packet = P.packet({ entries, budgets: {} }, '2026-09', P.parseQuestion('这个月花了多少？', '2026-09')).payload;
   assert.equal(packet.data.measure, 'expense'); assert.equal(packet.data.periods[0].income, 0);
   assert.ok(packet.data.periods.every(p => p.categories.every(c => L.categories.expense.includes(c.category))));
+  assert.deepEqual(packet.data.facts.map(f => [f.metric, f.value]), [['expense', 3800], ['category', 3800], ['count', 1]]);
+  assert.doesNotMatch(JSON.stringify(packet), /9876543|98,?765\.43|工资薪酬/);
 });
 test('smart entry keeps amounts, exact dates and original labels out of AI classification requests', () => {
   const rows = P.parseEntries('昨天和张三午饭38元，打车26元，今天收到工资18000元', '2026-09-12');
   assert.equal(rows.length, 3); assert.equal(rows[0].date, '2026-09-11'); assert.equal(rows[2].date, '2026-09-12');
   assert.deepEqual(rows.map(e => e.amount), [3800, 2600, 1800000]);
-  const text = JSON.stringify(P.categoryPacket(rows));
+  const packet = P.categoryPacket(rows);
+  assert.deepEqual(packet, { task: 'categorize', data: { candidates: [
+    { id: 'T0', hints: ['餐饮'], typeHint: 'expense' },
+    { id: 'T1', hints: ['交通'], typeHint: 'expense' },
+    { id: 'T2', hints: ['工资'], typeHint: 'income' }
+  ] } });
+  const text = JSON.stringify(packet);
   for (const privateText of ['张三', '38', '26', '18000', '2026', '昨天', '"note"', '"amount"', '"date"']) assert.ok(!text.includes(privateText), privateText);
 });
 test('quantities, phone numbers and order identifiers are not extra expenses', () => {

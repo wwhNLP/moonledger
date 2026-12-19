@@ -68,7 +68,15 @@ function fixture(entries=[]){
     $,state,document,preview,click,change,editor:window.MoonFeaturesUI,
     reload:next=>{ledger=L.validateBook({entries:next});},
     load:files=>window.MoonFeaturesUI.handleImportFile(files),
-    save:()=>click({feature:'commit-import'}),saved:()=>saved,
+    save(){
+      assert.equal($('[data-feature="commit-import"]').disabled,false);
+      return click({feature:'commit-import'});
+    },
+    forceDisabledSave(){
+      assert.equal($('[data-feature="commit-import"]').disabled,true);
+      return click({feature:'commit-import'});
+    },
+    saved:()=>saved,
     error:()=>$('#smart-import-error').textContent,
     result:()=>$('#imp-results').innerHTML,
     count:()=>$('[data-feature="commit-import"]').textContent
@@ -111,7 +119,7 @@ test('selecting a suspected duplicate does not approve a new collision after edi
   await f.click({importFilter:'selected'});
   assert.match(f.result(),/data-import-amount="0"/);
   f.change(0,'importAmount','20.015');
-  await f.save();
+  await f.forceDisabledSave();
   assert.match(f.error(),/金额/);
   assert.equal(f.saved(),undefined);
   f.change(0,'importAmount','20.01');
@@ -216,7 +224,7 @@ test('duplicate manual original keeps its claim and a conflicting copy requires 
   assert.equal(conflict.count(),'确认导入 0 笔');
   assert.match(conflict.result(),/编号存在冲突/);
   conflict.change(1,'importSelect',true);
-  await conflict.save();
+  await conflict.forceDisabledSave();
   assert.equal(conflict.saved(),undefined);
   assert.match(conflict.error(),/冲突/);
 });
@@ -259,7 +267,7 @@ test('a blur-time collision cannot submit a reduced selection on the pending cli
   assert.match(f.error(),/再次确认/);
   assert.equal(f.count(),'确认导入 1 笔');
   await f.save();
-  assert.equal(f.saved().entries.at(-1).amount,3000);
+  assert.deepEqual(Array.from(f.saved().entries,e=>e.amount),[1000,3000]);
 });
 
 test('storage events only invalidate a preview when its destination book actually changes',async()=>{

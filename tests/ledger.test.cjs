@@ -25,7 +25,9 @@ test('CSV round trip preserves commas, quotes, line breaks and spreadsheet-safe 
   const entries=notes.map((note,i)=>entry({id:String(i),note,amount:10+i}));
   const csv=L.exportCSV(entries),parsed=L.importCSV(csv);
   assert.deepEqual(parsed.map(({id,...e})=>e),entries.map(({id,...e})=>e));
-  assert.ok(csv.includes("'=1+1"));
+  const [header,...rows]=L.parseCSV(csv),column=header.indexOf('备注');
+  assert.equal(rows[notes.indexOf('=1+1')][column],"'=1+1");
+  assert.equal(rows[notes.indexOf("'=1+1")][column],"''=1+1");
 });
 test('CSV errors reject complete batch and identify the invalid row',()=>{
   assert.throws(()=>L.importCSV('日期,类型,分类,金额,备注\n2026-09-01,支出,餐饮美食,10,午餐\n2026-02-30,支出,餐饮美食,1,晚餐'),/第 3 行/);
@@ -41,7 +43,11 @@ test('backup validation rejects duplicate identifiers and invalid budgets',()=>{
 });
 test('six-month demo is valid and all categories reconcile with expense',()=>{
   const demo=L.validateBook(L.demoBook('2026-09'));
-  for(let offset=-5;offset<=0;offset++){const month=L.shiftMonth('2026-09',offset);assert.equal(L.breakdown(demo,month).reduce((a,c)=>a+c.amount,0),L.summarize(demo,month).expense);}
+  for(let offset=-5;offset<=0;offset++){
+    const month=L.shiftMonth('2026-09',offset),summary=L.summarize(demo,month);
+    assert.ok(summary.count>0,month);
+    assert.equal(L.breakdown(demo,month).reduce((a,c)=>a+c.amount,0),summary.expense);
+  }
   assert.equal(L.summarize({entries:[],budgets:{}},'2026-09').count,0);
 });
 test('reject ambiguous backup types and normalize payment IDs before deduplication',()=>{

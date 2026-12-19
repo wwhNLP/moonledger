@@ -34,7 +34,7 @@ function workbook(options = {}) {
 import sys, json, io, zipfile
 sys.path.insert(0, "..")
 from test_import_xlsx import workbook
-options = json.load(sys.stdin)
+options = json.load(sys.stdin.buffer)
 date1904 = options.pop('date1904', False)
 data = workbook(**options)
 if date1904:
