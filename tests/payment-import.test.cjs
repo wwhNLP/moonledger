@@ -256,3 +256,64 @@ test('multi-file preview flags same-day amount matches across platforms in both 
     assert.ok(rows.every(r=>!r.duplicate));
   }
 });
+
+test('dedicated refund numbers survive time precision changes and expose conflicting amounts',()=>{
+  const row=(交易时间,amount)=>[...transaction({交易时间,交易类型:'退款','收/支':'收入',当前状态:'退款成功','金额(元)':amount}),'refund-1'];
+  const header=[...wechat,'退款单号'];
+  const first=F.importRows([header,row('2026-06-13 12:00:31','8.00')]).rows[0].entry;
+  const preview=F.importRows([header,row('2026-06-13 12:00','8.00'),row('2026-06-13','9.00')]);
+  const [same,conflict]=check(preview,[first]).rows;
+  assert.ok(same.duplicate&&conflict.duplicate);
+  assert.equal(same.duplicateOf,first.id);
+  assert.equal(conflict.duplicateOf,undefined);
+  assert.match(conflict.warning,/金额/);
+  assert.equal(F.mergeBackup(book(first),book(same.entry)).added,0);
+  assert.throws(()=>F.mergeBackup(book(first),book(conflict.entry)),/不一致/);
+});
+
+test('a refunded purchase remains available for review even if a failed or pending order precedes it',()=>{
+  for(const failed of ['交易失败','待付款']){
+    for(const status of ['已退款','部分退款']){
+      const good=transaction({当前状态:status}),bad=transaction({当前状态:failed});
+      for(const pair of [[good,bad],[bad,good]]){
+        const rows=check(parse(...pair)).rows;
+        const purchase=rows.find(r=>r.status===status);
+        assert.ok(!purchase.selected&&!purchase.duplicate);
+        assert.match(purchase.warning,/退款/);
+        assert.ok(rows.find(r=>r.status===failed).duplicate);
+      }
+    }
+  }
+});
+
+test('backup merge rejects conflicting financial values before remapping a linked refund',()=>{
+  const original=payment('A','id1');
+  for(const conflict of [{amount:6000},{date:'2026-11-02'},{kind:'transfer'},{type:'income',category:'其他收入'}]){
+    assert.throws(()=>F.mergeBackup(book(original),book({...original,...conflict})),/不一致/);
+  }
+  assert.throws(()=>F.mergeBackup(book(original),book({...original,id:'B',amount:6000},refund('R','B'))),/不一致/);
+});
+
+test('backup merge rejects uncertain legacy refunds and ambiguous original purchases in either order',()=>{
+  const legacy={...refund('R','A'),source:'wechat',sourceId:'order'};
+  const timed={...legacy,id:'R2',sourceEvent:'refund:2026-11-03:12:00:00:1000'};
+  const local=book(payment('A'),legacy),incoming=book(payment('A'),timed);
+  assert.throws(()=>F.mergeBackup(local,incoming),/精确时间/);
+  assert.throws(()=>F.mergeBackup(incoming,local),/精确时间/);
+  const two=book(payment('A'),payment('B'),refund('R1','A'));
+  const other=book(payment('X'),payment('Y'),refund('R2','X'));
+  assert.throws(()=>F.mergeBackup(two,other),/无法确定原单/);
+  assert.throws(()=>F.mergeBackup(book(payment('Z')),two),/无法确定原单/);
+  assert.throws(()=>F.mergeBackup(two,book(payment('Z'))),/无法确定原单/);
+  assert.equal(F.mergeBackup(two,two).added,0);
+});
+
+test('workbook epoch affects only unformatted payment dates, never amounts or already converted dates',()=>{
+  const row=交易时间=>transaction({交易时间,交易类型:'退款','收/支':'收入',当前状态:'退款成功','金额(元)':'44226.50'});
+  const {rows}=F.importRows([wechat,row(0),row('44226.5'),row('44226.9999999999999999'),row('2025-01-31 12:00:00')],{date1904:true});
+  assert.equal(rows[0].entry.date,'1904-01-01');
+  assert.equal(rows[1].entry.sourceEvent,'refund:2025-01-31:12:00:00:4422650');
+  assert.equal(rows[2].entry.sourceEvent,'refund:2025-01-31:23:59:59:4422650');
+  assert.equal(rows[3].entry.sourceEvent,rows[1].entry.sourceEvent);
+  assert.equal(parse(row('45688.5')).rows[0].entry.sourceEvent,rows[1].entry.sourceEvent);
+});

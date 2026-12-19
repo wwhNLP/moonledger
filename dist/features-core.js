@@ -56,7 +56,14 @@
   }
   function inferCategory(text,type){return classify({product:text},type).category;}
   function remaining(book,originalId,exceptId){const e=book.entries.find(e=>e.id===originalId);return e?e.amount-book.entries.filter(x=>x.relatedId===originalId&&x.id!==exceptId).reduce((s,x)=>s+x.amount,0):0;}
-  function pendingClaims(book){return book.entries.filter(e=>e.pendingReimbursement&&!e.kind).map(e=>({...e,remaining:remaining(book,e.id)})).filter(e=>e.remaining>0);}
+  function pendingClaims(book){
+    const recovered=new Map();
+    for(const e of book.entries){
+      if(e.relatedId)recovered.set(e.relatedId,(recovered.get(e.relatedId)||0)+e.amount);
+    }
+    return book.entries.filter(e=>e.pendingReimbursement&&!e.kind)
+      .map(e=>({...e,remaining:e.amount-(recovered.get(e.id)||0)})).filter(e=>e.remaining>0);
+  }
   function templateDate(template,month){const [year,m]=month.split('-').map(Number);return `${month}-${String(Math.min(template.day,new Date(year,m,0).getDate())).padStart(2,'0')}`;}
   function occurrences(book,month,today=L.localDate()){
     return (book.recurring||[]).filter(t=>t.active&&t.startMonth<=month&&(!t.endMonth||month<=t.endMonth)).map(t=>{
@@ -101,19 +108,20 @@
     else if(month===today.slice(0,7))remainingDays=days-Number(today.slice(8))+1;
     return L.categories.expense.map((category,i)=>{const amount=book.categoryBudgets?.[month]?.[category]||0,spent=breakdown.find(c=>c.name===category)?.amount||0;return {category,color:L.colors[i],amount,spent,remaining:amount-spent,percent:amount?Math.max(0,spent/amount*100):0,daily:amount&&remainingDays?Math.floor(Math.max(0,amount-spent)/remainingDays):null,remainingDays};});
   }
-  function parseDate(value){
+  function parseDate(value,date1904){
     const match=value.match(/^(\d{4})([-/.年])(\d{1,2})([-/.月])(\d{1,2})(日?)(?:[T\s]+([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.\d+)?)?)?$/);
     if(match&&(match[2]==='年'?match[4]==='月':match[2]===match[4]&&!match[6])){
       const [,y,,m,,d,,h,min,sec]=match;
       const date=`${y}-${m.padStart(2,'0')}-${d.padStart(2,'0')}`;
       if(L.validDate(date))return {date,time:h?`${h.padStart(2,'0')}:${min}:${sec||'00'}`:''};
     }
-    if(/^\d{5}(?:\.\d+)?$/.test(value)){
-      const serial=Number(value),day=Math.floor(serial);
-      const ms=Math.min(86399999,Math.round((serial-day)*86400000));
-      const iso=new Date(Date.UTC(1899,11,30)+day*86400000+ms).toISOString();
+    if(/^\d{5}(?:\.\d+)?$/.test(value)||(date1904&&/^\d{1,4}(?:\.\d+)?$/.test(value))){
+      const [day,fraction='0']=value.split('.');
+      const ms=Math.min(86399999,Math.round(Number(`0.${fraction}`)*86400000));
+      const epoch=date1904?Date.UTC(1904,0,1):Date.UTC(1899,11,30);
+      const iso=new Date(epoch+Number(day)*86400000+ms).toISOString();
       const date=iso.slice(0,10);
-      if(L.validDate(date))return {date,time:serial===day?'':iso.slice(11,19)};
+      if(L.validDate(date))return {date,time:ms?iso.slice(11,19):''};
     }
     throw Error('无法识别交易日期或时间，请核对原文件。');
   }
@@ -165,8 +173,9 @@
     else if(internal)kind='transfer';
     const completed=/^(?:(?:支付|交易|收款|付款|转账|充值|提现|入账|扣款|转入|转出|还款|汇款)?成功|(?:朋友|对方)?已收钱|已收款|已到账|已入账|已存入(?:零钱|零钱通|余额)?|(?:交易)?完成|已完成|已支付|已转账|已转入零钱)$/.test(status)||
       (refund&&/^(退款|退费)(成功|到账|完成)$/.test(status));
+    const incomplete=/关闭|失败|撤销|取消|待支付|未支付|待付款|未付款|待处理|待收款|待领取|等待|处理中|退款中|已退还|已退回|已过期|未完成|未成功/.test(status);
     let warning='';
-    if(/关闭|失败|撤销|取消|待支付|未支付|待收款|待领取|等待|处理中|退款中|已退还|已退回|已过期|未完成|未成功/.test(status)){
+    if(incomplete){
       warning='交易未完成或已退回，请核对是否实际收付';
     }else if(!paid&&!received&&!neutral){
       warning='收支方向未知，请核对';
@@ -179,17 +188,17 @@
     }else if(!completed){
       warning='交易状态未识别，请确认是否已完成';
     }
-    return {kind,type,warning,completed};
+    return {kind,type,warning,completed,incomplete};
   }
 
-  function platformRow(raw,columns,provider,rowNumber){
+  function platformRow(raw,columns,provider,rowNumber,date1904){
     const get=key=>String(raw[columns[key]]??'').trim();
     const dateValue=columns.dates.map(index=>clean(String(raw[index]??'').trim())).find(Boolean)||'';
-    const {date,time}=parseDate(dateValue);
+    const {date,time}=parseDate(dateValue,date1904);
     const amount=parseAmount(get('amount'));
     const label=normalized(get('label')),status=normalized(get('status')),direction=normalized(get('direction'));
     const product=clean(get('product')),merchant=clean(get('merchant')),note=clean(get('note'));
-    const {kind,type,warning,completed}=transactionKind({label,status,direction,product,refunded:clean(get('refunded'))});
+    const {kind,type,warning,completed,incomplete}=transactionKind({label,status,direction,product,refunded:clean(get('refunded'))});
     const recovery=kind==='refund'||kind==='reimbursement';
     const classification=classify({label,product,merchant,note},recovery?'expense':type);
     const description=[...new Set([merchant,product,note].filter(Boolean))].join(' · ');
@@ -201,16 +210,19 @@
       sourceId='';
       warnings.push('交易号精度可能已丢失，无法可靠去重，请重新导出');
     }
-    const sourceEvent=kind==='refund'?`refund:${date}:${time}:${amount}`:'payment';
+    // A dedicated refund number identifies one event even if exports disagree
+    // on time precision. Only a shared order number needs time disambiguation.
+    let sourceEvent='payment';
+    if(kind==='refund')sourceEvent=idField==='refundId'?'refund:0':`refund:${date}:${time}:${amount}`;
     const entry=L.validateEntry({id:L.uid(),date,type,category:classification.category,amount,
       note:(description||label||'导入账单').slice(0,100),kind,source:provider,sourceId,sourceEvent});
     const message=warnings.filter(Boolean).join('；');
-    return {entry,rowNumber,status:status||'未知',warning:message,merchant,completed,sourceKey:sourceKey(entry),
+    return {entry,rowNumber,status:status||'未知',warning:message,merchant,completed,incomplete,sourceKey:sourceKey(entry),
       ambiguousRefund:kind==='refund'&&!!sourceId&&idField==='id'&&!time,
       categoryReason:classification.categoryReason,lowConfidence:classification.lowConfidence,
       selected:!message&&!classification.lowConfidence,suspectedDuplicate:false};
   }
-  function importRows(rows){
+  function importRows(rows,{date1904=false}={}){
     if(!Array.isArray(rows)||rows.length>50050)throw Error('一次最多读取 50,000 笔账单。');
     const headerIndex=rows.findIndex(isHeader);
     if(headerIndex<0)throw Object.assign(Error('没有识别到交易表头。请选择微信／支付宝对账 CSV、XLSX，或月见 CSV 模板。'),{code:'NO_HEADER'});
@@ -239,7 +251,7 @@
       if(!raw.some(v=>String(v??'').trim()))continue;
       if(!raw[columns.amount]&&/^(?:-{2,}|共\s*\d|说明|注[：:]|导出|收入|支出)/.test(raw.join('').trim()))continue;
       try{
-        result.rows.push(platformRow(raw,columns,provider,i+1));
+        result.rows.push(platformRow(raw,columns,provider,i+1,date1904));
       }catch(error){result.errors.push({rowNumber:i+1,message:error.message});}
     }
     if(result.rows.length>50000)throw Error('一次最多读取 50,000 笔账单。');
@@ -256,6 +268,14 @@
     const match=e.sourceEvent?.match(/^refund:(\d{4}-\d\d-\d\d):(?:(\d{1,2}:\d\d(?::\d\d)?)?:)?(\d+)(?:\/\d+)?$/);
     if(match)return {key:JSON.stringify([e.source,e.sourceId,match[1],match[3]]),timed:!!match[2]};
   }
+  function trackRefund(refunds,entry){
+    const refund=refundIdentity(entry);
+    if(refund)refunds.set(refund.key,refund.timed&&refunds.get(refund.key)!==false);
+  }
+  function ambiguousRefund(refunds,entry){
+    const refund=refundIdentity(entry);
+    return refund&&refunds.has(refund.key)&&(!refund.timed||!refunds.get(refund.key));
+  }
   function maybeDuplicate(a,b){
     if(dayKey(a)!==dayKey(b))return false;
     if(!a.sourceId||!b.sourceId||a.source!==b.source)return true;
@@ -269,8 +289,7 @@
       byId.set(e.id,e);
       const key=sourceKey(e);
       if(key)bySource.set(key,e);
-      const refund=refundIdentity(e);
-      if(refund)refunds.set(refund.key,refund.timed&&refunds.get(refund.key)!==false);
+      trackRefund(refunds,e);
       // Different payment IDs from one platform are distinct. Keep at most one
       // example per platform and one unidentified row, even for large batches.
       const day=dayKey(e),samples=byDay.get(day)||new Map();
@@ -280,7 +299,7 @@
     book.entries.forEach(remember);
     // Check valid payments before pending or failed versions of the same order,
     // without changing the order shown in the preview.
-    const priority=row=>Number(!!row.selected)*2+Number(!!row.completed);
+    const priority=row=>row.incomplete?-1:Number(!!row.selected)*2+Number(!!row.completed);
     const nextRefundNumber=new Map();
     for(const row of [...preview.rows].sort((a,b)=>priority(b)-priority(a))){
       row.baseWarning=row.warning;
@@ -298,12 +317,11 @@
         row.selected=false;row.duplicate=true;
         if(sourceKey(e)&&sourceKey(e)===sourceKey(duplicate)&&dayKey(e)===dayKey(duplicate))row.duplicateOf=duplicate.id;
         const reason=byNumber?'相同账单编号':'同平台交易号';
-        row.warning=duplicate.amount===e.amount&&duplicate.date===e.date?
-          `${reason}已存在，默认跳过`:`${reason}的金额或日期不一致，请核对已有账单`;
+        row.warning=dayKey(e)===dayKey(duplicate)?
+          `${reason}已存在，默认跳过`:`${reason}的金额、日期或性质不一致，请核对已有账单`;
         continue;
       }
-      const samples=byDay.get(dayKey(e)),refund=refundIdentity(e);
-      const uncertain=refund&&refunds.has(refund.key)&&(!refund.timed||!refunds.get(refund.key));
+      const samples=byDay.get(dayKey(e)),uncertain=ambiguousRefund(refunds,e);
       if(uncertain||samples&&Array.from(samples.values()).some(other=>maybeDuplicate(e,other))){
         row.selected=false;row.suspectedDuplicate=true;
         const warning=uncertain?'同一订单有同日同额退款，但缺少精确时间，请核对':'已有同日同额账单，请核对后选择';
@@ -317,14 +335,19 @@
     current=L.validateBook(current);incoming=L.validateBook(incoming);
     const ids=new Map(current.entries.map(e=>[e.id,e]));
     const sources=new Map(current.entries.filter(e=>sourceKey(e)).map(e=>[sourceKey(e),e]));
-    const used=new Set(),remap=new Map(),available=new Map();
+    const used=new Set(),remap=new Map(),available=new Map(),refunds=new Map();
+    for(const e of current.entries)trackRefund(refunds,e);
     // Reserve exact IDs and source events before matching unsourced entries.
     for(const e of incoming.entries){
       const key=sourceKey(e),byId=ids.get(e.id),bySource=sources.get(key),match=byId||bySource;
-      if(!match)continue;
+      if(!match){
+        if(ambiguousRefund(refunds,e))throw Error(`${e.date} 同一订单有同额退款，缺少精确时间，无法合并。请先核对退款记录。`);
+        continue;
+      }
       if(used.has(match.id)||(byId&&bySource&&byId!==bySource)||(key&&sourceKey(match)&&key!==sourceKey(match))){
         throw Error('备份中的账单编号与平台交易号冲突，请先核对。');
       }
+      if(dayKey(e)!==dayKey(match))throw Error(`${e.date} 同一编号的金额、日期或收支性质不一致，请核对后再合并。`);
       remap.set(e.id,match.id);
       used.add(match.id);
     }
@@ -332,11 +355,31 @@
       return JSON.stringify([e.date,e.type,ids.get(relatedId)?.category||e.category,e.amount,e.note,
         e.kind||'',relatedId||'',!!e.pendingReimbursement,e.templateId||'',e.templateMonth||'']);
     }
+    const linkedIds=new Set();
+    for(const book of [current,incoming]){
+      for(const e of book.entries)if(e.relatedId)linkedIds.add(e.relatedId);
+    }
+    const linkedSignatures=new Set(),incomingCounts=new Map();
     for(const e of current.entries){
       if(used.has(e.id)||sourceKey(e))continue;
       const key=signature(e,e.relatedId),candidates=available.get(key)||[];
+      if(linkedIds.has(e.id))linkedSignatures.add(key);
       candidates.push(e.id);
       available.set(key,candidates);
+    }
+    // If a recovery points at one of several identical purchases, guessing a
+    // match can attach it to the wrong purchase or apply the recovery twice.
+    for(const e of incoming.entries){
+      if(remap.has(e.id)||sourceKey(e)||e.kind||e.type!=='expense')continue;
+      const key=signature(e);
+      if(linkedIds.has(e.id))linkedSignatures.add(key);
+      incomingCounts.set(key,(incomingCounts.get(key)||0)+1);
+    }
+    for(const key of linkedSignatures){
+      const localCount=available.get(key)?.length,otherCount=incomingCounts.get(key);
+      if(localCount&&otherCount&&(localCount>1||otherCount>1)){
+        throw Error('多笔内容相同的支出关联了退款或报销，无法确定原单。请先用备注区分原单再合并。');
+      }
     }
     // Match originals first, so a refund can only match a refund of that same purchase.
     for(const linked of [false,true]){
