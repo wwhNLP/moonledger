@@ -67,3 +67,9 @@ test('malformed backup flags, sources, template dates and repeated edit IDs are 
   const base=L.validateBook({entries:[]});
   assert.throws(()=>L.mergeChanges(base,{...base,entries:[entry(),entry({amount:999})]},base),/重复/);
 });
+test('reject extended files missing a transfer kind, retaining plain five-column templates',()=>{
+  const csv=L.exportCSV([entry({kind:'transfer'})]);
+  assert.throws(()=>L.importCSV(csv.replace(',"性质"','').replace(',"内部转账"','')),/缺少性质/);
+  assert.throws(()=>L.importCSV(csv.replace('"内部转账"','""')),/性质不能为空/);
+  assert.equal(L.importCSV('日期,类型,分类,金额,备注\n2026-09-01,支出,餐饮美食,1,午餐').length,1);
+});

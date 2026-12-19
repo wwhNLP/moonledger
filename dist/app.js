@@ -84,6 +84,15 @@ async function commit(next,message,options={}){
       if(recovering){
         if(localStorage.getItem(STORAGE)!==options.recoverRaw)throw Error('原始数据已变化，请重新检查后恢复。');
         latest={own:state.own,demo:state.demo};
+        if (options.recoverRaw) {
+          const other=mode==='demo'?'own':'demo';
+          let snapshot;
+          try { snapshot=JSON.parse(options.recoverRaw); } catch { /* An unreadable file was downloaded before recovery. */ }
+          if (snapshot && Object.hasOwn(snapshot, other)) {
+            try { latest[other]=L.validateBook(snapshot[other]); }
+            catch { throw Error('另一个账本也无法读取，请先导出原始数据，避免覆盖。'); }
+          }
+        }
       } else latest=storedBooks();
       if(options.expectedEntry&&JSON.stringify(latest[mode].entries.find(e=>e.id===options.expectedEntry.id))!==JSON.stringify(options.expectedEntry)){
         throw Error('这笔账单已在另一个页面修改或删除，请关闭表单并重新核对。');
@@ -168,7 +177,7 @@ function openEntry(id){if(entrySaving)return;const entry=id?book().entries.find(
 function showConfirm(title,message,label,action){$('#confirm-title').textContent=title;$('#confirm-message').textContent=message;$('#confirm-action').textContent=label;$('#confirm-action').onclick=async()=>{$('#confirm-action').disabled=true;try{const result=await action();if(result!==false)$('#confirm-dialog').close();}finally{$('#confirm-action').disabled=false;}};$('#confirm-dialog').showModal();}
 function download(name,content,type){const blob=new Blob([content],{type}),url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}
 function exportFallback(name,content){$('#export-fallback').hidden=false;$('#export-filename').textContent=name;$('#export-content').value=content;}
-function exportJSON(){const name=`月见-${state.mode==='demo'?'示例':'我的账本'}-${L.localDate()}.json`,content=JSON.stringify({app:'moonledger',version:2,exportedAt:new Date().toISOString(),...book()},null,2);download(name,content,'application/json;charset=utf-8');exportFallback(name,content);toast('备份已生成；如果下载未开始，可使用备用保存方式。');}
+function exportJSON(){const name=`月见-${state.mode==='demo'?'示例':'我的账本'}-${L.localDate()}.json`,content=JSON.stringify({app:'moonledger',version:2,exportedAt:new Date().toISOString(),...book()});download(name,content,'application/json;charset=utf-8');exportFallback(name,content);toast('备份已生成；如果下载未开始，可使用备用保存方式。');}
 function exportCSV(){const name=`月见-${state.mode==='demo'?'示例-':''}${state.month}.csv`,content=L.exportCSV(L.forMonth(book(),state.month).sort((a,b)=>b.date.localeCompare(a.date)));download(name,content,'text/csv;charset=utf-8');if(!$('#data-dialog').open)openData();exportFallback(name,content);toast('CSV 已生成；如果下载未开始，可使用备用保存方式。');}
 let pendingImport=null;
 function openData(){pendingImport=null;$('#export-fallback').hidden=true;$('#export-content').value='';$('#import-preview').hidden=true;$('#import-error').textContent='';$('#import-file').value='';$('#data-context').textContent=`当前是${state.mode==='demo'?'「示例账本」':'「我的账本」'}，共 ${book().entries.length} 笔账单。导入和导出只影响当前账本。`;if(storageProblem){$('#data-context').innerHTML=esc(storageProblem)+' <button class="text-button" id="export-raw">导出原始数据</button>';$('#clear-book').disabled=true;}else $('#clear-book').disabled=false;$('#data-dialog').showModal();}
@@ -239,7 +248,7 @@ $('#import-file').addEventListener('change',async event=>{
       await window.MoonFeaturesUI.handleImportFile(file);
       return;
     }
-    if(file.size>10*1024*1024)throw Error('文件过大，请选择 10 MB 以内的备份。');
+    if(file.size>32*1024*1024)throw Error('文件过大，请选择 32 MB 以内的备份。');
     const content=await file.text();
     if(version!==readVersion)return;
     const raw=JSON.parse(content);
