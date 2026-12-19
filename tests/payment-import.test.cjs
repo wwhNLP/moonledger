@@ -78,7 +78,7 @@ test('refund, reimbursement, internal movement and real transfers are accounted 
   assert.equal(rows[5].entry.category,'投资收益');
   assert.equal(rows[4].entry.category,'居家生活');
   assert.equal(rows[0].entry.sourceEvent,'payment');
-  assert.equal(rows[1].entry.sourceEvent,'refund:2026-06-02:01:05:00:2000');
+  assert.equal(rows[1].entry.sourceEvent,'refund:2026-06-02:01:05:2000');
   assert.equal(rows[1].duplicate,undefined);
   const selected=rows.filter(r=>r.selected&&!r.duplicate).map(row=>L.validateEntry(row.entry));
   const confirmed=L.validateBook({entries:selected});
@@ -150,14 +150,15 @@ test('completed events win against failed or pending rows regardless of input or
   assert.equal(noIds.rows[1].selected,true);
 });
 
-test('serial timestamps distinguish two partial refunds but match text dates, while legacy time precision needs review',()=>{
+test('serial timestamps match exact text dates, while incomplete time precision needs review',()=>{
   const refund=交易时间=>transaction({交易时间,交易类型:'退款','收/支':'收入',当前状态:'退款成功'});
-  const preview=check(parse(refund('45292.5'),refund('45292.75'),refund('2024-1-1 12:00')));
-  const [first,second,repeat]=preview.rows;
+  const preview=check(parse(refund('45292.5'),refund('45292.75'),refund('2024-1-1 12:00:00'),refund('2024-1-1 12:00')));
+  const [first,second,repeat,coarse]=preview.rows;
   assert.equal(first.entry.sourceEvent,'refund:2024-01-01:12:00:00:1240');
   assert.equal(second.entry.sourceEvent,'refund:2024-01-01:18:00:00:1240');
   assert.equal(second.suspectedDuplicate,false);
   assert.equal(repeat.duplicate,true);
+  assert.ok(!coarse.duplicate&&coarse.suspectedDuplicate&&!coarse.selected);
   const legacy=L.validateEntry({...first.entry,sourceEvent:undefined});
   const matched=check(parse(refund('45292.5')),[legacy]).rows[0];
   assert.equal(matched.suspectedDuplicate,true);
@@ -235,7 +236,7 @@ test('a refunded receipt stays a receipt, and date-only equal partial refunds re
 
 test('cross-month refund offsets the receipt month only and cannot be counted again',()=>{
   const purchase=transaction({交易时间:'2026-05-31 23:59','金额(元)':'100.00'});
-  const partial=transaction({交易时间:'2026-06-01 12:30',交易类型:'退款','收/支':'不计收支',当前状态:'退款成功'});
+  const partial=transaction({交易时间:'2026-06-01 12:30:00',交易类型:'退款','收/支':'不计收支',当前状态:'退款成功'});
   const [paid,recovered]=check(parse(purchase,partial)).rows;
   recovered.entry.relatedId=paid.entry.id;
   const confirmed=L.validateBook({entries:[paid.entry,recovered.entry]});
@@ -344,10 +345,46 @@ test('two partial refunds reported to the minute require review, while exact sec
   assert.equal(F.maybeDuplicate(first.entry,second.entry),true);
   const confirmed=L.validateBook({entries:[first.entry,second.entry]});
   assert.equal(L.summarize(confirmed,'2026-12').expense,-2000);
-  assert.ok(check(parse(row(stamp),row(stamp)),confirmed.entries).rows.every(r=>!r.selected));
+  const again=check(parse(row(stamp)),confirmed.entries).rows[0];
+  assert.ok(!again.selected&&!again.duplicate&&again.suspectedDuplicate);
+  assert.equal(again.entry.sourceEvent,first.entry.sourceEvent+'/3');
+  assert.ok(check(F.importText(L.exportCSV(confirmed.entries)),confirmed.entries).rows.every(r=>r.duplicate&&!r.selected));
+  assert.equal(F.mergeBackup(confirmed,confirmed).added,0);
   for(const seconds of [':00',':44']){
     const exact=row(stamp+seconds);
     const duplicate=check(parse(exact,exact)).rows[1];
     assert.ok(duplicate.duplicate&&!duplicate.selected);
   }
+});
+
+test('ambiguous refund precision survives CSV and blocks silent backup merges in either direction',()=>{
+  const refund=time=>parse(transaction({交易时间:'2026-06-02 '+time,交易类型:'退款','收/支':'收入',当前状态:'退款成功'})).rows[0].entry;
+  const minute=refund('20:30'),later=refund('20:30:59'),exact=refund('20:30:00');
+  for(const other of [later,exact,refund('20:30')]){
+    for(const [first,second] of [[minute,other],[other,minute]]){
+      assert.equal(F.maybeDuplicate(first,second),true);
+      const duplicate=check(F.importText(L.exportCSV([second])),[first]).rows[0];
+      assert.ok(!duplicate.selected&&!duplicate.duplicate&&duplicate.suspectedDuplicate);
+      assert.match(duplicate.warning,/精确时间/);
+      assert.throws(()=>F.mergeBackup(book(first),book(second)),/精确时间/);
+    }
+  }
+  for(const [first,second] of [[exact,later],[minute,refund('20:31')],[later,refund('20:31')]]){
+    assert.equal(F.maybeDuplicate(first,second),false);
+    const distinct=check(F.importText(L.exportCSV([second])),[first]).rows[0];
+    assert.ok(distinct.selected&&!distinct.suspectedDuplicate);
+    assert.equal(F.mergeBackup(book(first),book(second)).added,1);
+  }
+});
+
+test('an unquoted thousands separator cannot silently turn 1,234.56 into 1 yuan',()=>{
+  const header='交易时间,交易类型,商品,收/支,当前状态,交易单号,金额(元)';
+  const row='2026-05-31,商户消费,晚餐,支出,支付成功,P01,';
+  const preview=F.importText([header,row+'1,234.56',row+'"1,234.56"'].join('\n'));
+  assert.deepEqual(preview.errors.map(e=>e.rowNumber),[2]);
+  assert.match(preview.errors[0].message,/列数/);
+  assert.deepEqual(preview.rows.map(r=>r.entry.amount),[123456]);
+  assert.throws(()=>F.importText(header+',备注\n'+row+'1,234.56,'),/列数/);
+  assert.throws(()=>parse([...transaction(),'unexpected']),/列数/);
+  assert.equal(parse([...transaction(),'','']).rows[0].entry.amount,1240);
 });

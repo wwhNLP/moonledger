@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const {tmpdir} = require('node:os');
 const {join} = require('node:path');
 const {read} = require('../dist/xlsx.js');
-const {importRows} = require('../dist/features-core.js');
+const {importRows, importText, markDuplicates} = require('../dist/features-core.js');
 
 // Each test process owns its fixtures. Large XML and JSON travel through
 // regular files, so a full pipe cannot block concurrent runs of the suite.
@@ -88,6 +88,22 @@ test('all sheets are visible for ambiguity checks, more than ten are rejected', 
   assert.deepEqual(two.map(x => x.name), ['Sheet1','Sheet2']);
   assert.equal(two[1].rows[0][0], '交易时间');
   await assert.rejects(read(workbook({sheet_count: 11})), /超过 10/);
+});
+
+test('a minute-only CSV refund requires review alongside an exact XLSX timestamp', async () => {
+  const header = ['交易时间','金额（元）','收/支','当前状态','交易单号'];
+  const values = ['8.03','收入','退款成功','P01'];
+  const cell = value => '<c t="str"><v>' + value + '</v></c>';
+  const [sheet] = await read(workbook({
+    styles:'<cellXfs><xf numFmtId="0"/><xf numFmtId="22"/></cellXfs>',
+    sheet_xml:'<row>' + header.map(cell).join('') + '</row>' +
+      '<row><c s="1"><v>45688.5</v></c>' + values.map(cell).join('') + '</row>'
+  }));
+  const existing = importRows(sheet.rows).rows[0].entry;
+  assert.equal(existing.sourceEvent,'refund:2025-01-31:12:00:00:803');
+  const csv = header.join(',') + '\n2025-01-31 12:00,' + values.join(',');
+  const candidate = markDuplicates(importText(csv), {entries:[existing]}).rows[0];
+  assert.ok(candidate.suspectedDuplicate && !candidate.duplicate && !candidate.selected);
 });
 
 test('numeric payment cells can round-trip to cents without changing IDs, text or fractional cents', async () => {
