@@ -36,12 +36,25 @@ sys.path.insert(0, "..")
 from test_import_xlsx import workbook
 options = json.load(sys.stdin.buffer)
 date1904 = options.pop('date1904', False)
+custom_strings = options.pop('customStrings', False)
+empty_last = options.pop('emptyLast', False)
 data = workbook(**options)
-if date1904:
+if date1904 or custom_strings or empty_last:
     out = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(out, 'w') as target:
         for name in source.namelist():
-            target.writestr(name, source.read(name).replace(b'<sheets>', b'<workbookPr date1904="1"/><sheets>'))
+            content = source.read(name)
+            if date1904:
+                content = content.replace(b'<sheets>', b'<workbookPr date1904="1"/><sheets>')
+            if custom_strings:
+                if name == 'xl/sharedStrings.xml':
+                    name = 'xl/strings.xml'
+                if name.endswith('workbook.xml.rels'):
+                    content = content.replace(b'</Relationships>', b'<Relationship Id="str" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="strings.xml"/></Relationships>')
+            if empty_last and name.endswith('sheet2.xml'):
+                columns = ''.join(f'<col min="{i}" max="{i}" width="12" customWidth="1"/>' for i in range(1,6001))
+                content = f'<worksheet><cols>{columns}</cols><sheetData/></worksheet>'.encode()
+            target.writestr(name, content)
     data = out.getvalue()
 sys.stdout.buffer.write(data)`, JSON.stringify(options));
 }
@@ -112,7 +125,7 @@ test('numeric payment cells can round-trip to cents without changing IDs, text o
   const num = value => '<c t="n"><v>' + value + '</v></c>';
   const id = '123456789012345678901234';
   const row = amount => '<row>' + text('2025-01-31 12:00:00') + amount + text('支出') +
-    text('支付成功') + num(id) + '</row>';
+    text('支付成功') + text(id) + '</row>';
   const [sheet] = await read(workbook({
     sheet_xml: '<row>' + text('金额') + text('笔数') + '</row><row>' + header.map(text).join('') + '</row>' +
       row(num('8.029999999999999')) + row(num('8.031')) + row(num('8.02999999999999')) +
@@ -140,12 +153,32 @@ test('only numeric amounts under the transaction header accept cent-exact expone
 
 test('elapsed time formats cannot become calendar dates', async () => {
   for(const format of ['[h]:mm','[mm]','[ss]']){
-    await assert.rejects(read(workbook({
+    const [sheet] = await read(workbook({
       styles:'<numFmts><numFmt numFmtId="171" formatCode="' + format +
         '"/></numFmts><cellXfs><xf numFmtId="171"/></cellXfs>',
       sheet_xml:'<row><c><v>45000</v></c></row>'
-    })), /仅显示时间/);
+    }));
+    assert.throws(()=>importRows([['交易时间','金额','收/支'],[...sheet.rows[0],'10','支出']]), /仅时间|仅显示时间/);
   }
+});
+
+test('numeric IDs with potentially lost precision need review, but other time columns are harmless', async()=>{
+  const text=value=>'<c t="str"><v>'+value+'</v></c>';
+  const id='12345678901234500000';
+  const header=['交易时间','金额','收/支','交易单号','支付状态','商品','结算时刻'];
+  const row=order=>'<row>'+['2025-06-01','20','支出'].map(text).join('')+order+
+    text('支付成功')+text('午餐')+'<c s="1"><v>0.5</v></c></row>';
+  const [sheet]=await read(workbook({
+    styles:'<cellXfs><xf numFmtId="0"/><xf numFmtId="20"/></cellXfs>',
+    sheet_xml:'<row>'+header.map(text).join('')+'</row>'+row('<c><v>'+id+'</v></c>')+row(text(id))
+  }));
+  assert.equal(sheet.rows[1][3],id);
+  const [numeric,literal]=importRows(sheet.rows).rows;
+  assert.equal(numeric.selected,false);
+  assert.match(numeric.warning,/精度/);
+  assert.equal(numeric.entry.sourceId,'');
+  assert.equal(literal.entry.sourceId,id);
+  assert.equal(literal.selected,true);
 });
 
 test('date serials honor each epoch, fractional last days and time-only formats', async () => {
@@ -161,7 +194,8 @@ test('date serials honor each epoch, fractional last days and time-only formats'
   assert.equal((await date(45688.49999999))[0].rows[0][0], '2025-01-31 12:00:00');
   await assert.rejects(date(2957004, true), /日期无效/);
   await assert.rejects(date(60), /日期无效/);
-  for (const id of [18,55,56]) await assert.rejects(date(0.5, true, id), /仅显示时间/);
+  assert.equal((await date(45688.50000115741))[0].rows[0][0], '2025-01-31 12:00:00.1');
+  for (const id of [18,55,56]) assert.equal((await date(0.5, true, id))[0].rows[0][0], '仅时间');
 });
 
 test('only the unstyled date column uses the workbook epoch, with Excel text escapes decoded once', async () => {
@@ -178,6 +212,12 @@ test('only the unstyled date column uses the workbook epoch, with Excel text esc
   const {entry} = importRows(sheet.rows, {date1904:sheet.date1904}).rows[0];
   assert.equal(entry.date, '2024-01-01');
   assert.equal(entry.amount, 4383000);
+});
+
+test('internal string relationships and large empty worksheets are supported', async () => {
+  const sheets=await read(workbook({customStrings:true,emptyLast:true,sheet_count:2,
+    sheet_xml:'<row><c t="s"><v>0</v></c></row>',shared:'<si><t>交易时间</t></si>'}));
+  assert.deepEqual(sheets.map(s=>s.rows),[[['交易时间']],[]]);
 });
 
 test('large worksheet rows and shared strings stay aligned across XML chunks', async () => {
@@ -198,6 +238,8 @@ test('formula cache, invalid shared text, invalid XML and unsafe declarations ar
 });
 
 test('oversized and malformed worksheet records cannot overwrite or silently omit values', async () => {
+  await assert.rejects(read(workbook({sheet_xml:'<row><c><v>1</v><v>100</v></c></row>'})), /损坏/);
+  await assert.rejects(read(workbook({sheet_xml:'<row/></sheetData><sheetData><row/>'})), /损坏/);
   await assert.rejects(read(workbook({sheet_xml:'<row r="50051"/>'})), /50,000/);
   await assert.rejects(read(workbook({sheet_xml:'<row><c r="CC1"/></row>'})), /80 列/);
   await assert.rejects(read(workbook({sheet_xml:'<row><c r="A1"/><c r="A1"/></row>'})), /损坏/);

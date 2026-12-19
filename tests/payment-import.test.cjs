@@ -431,3 +431,105 @@ test('amount columns use one-based worksheet indexes and ignore non-transaction 
   assert.equal(F.amountColumn(['交易日期','收/支','交易金额（元）']),3);
   assert.equal(F.amountColumn(['金额','日期','类型','分类','备注']),1);
 });
+
+test('neutral refunds, separate transaction types and reimbursement notes override misleading products',()=>{
+  const rows=F.importRows([
+    ['交易时间','交易分类','交易类型','商品说明','收/支','金额','交易状态','备注'],
+    ['2026-06-01','餐饮美食','其他','退款-晚餐','不计收支','32','交易成功',''],
+    ['2026-06-01','其他','信用卡还款','晚餐','支出','72','交易成功',''],
+    ['2026-06-01','其他','转账','工资','收入','50','交易成功','差旅报销'],
+    ['2026-06-01','餐饮美食','其他','退款-晚餐','支出','32','已退款',''],
+    ['2026-06-01','交通出行','商户消费','车票','支出','22','交易成功','']
+  ]).rows;
+  assert.deepEqual(rows.map(r=>r.entry.kind),['refund','transfer','reimbursement',undefined,undefined]);
+  assert.deepEqual(rows.map(r=>r.selected),[false,false,false,false,true]);
+  assert.equal(rows[0].entry.category,'餐饮美食');
+  assert.equal(rows[4].entry.category,'交通出行');
+  assert.match(rows[2].warning,/报销/);
+});
+
+test('both word orders for internal savings movements work in type and product fields',()=>{
+  for(const field of ['交易类型','商品']){
+    for(const product of ['余额宝','零钱通']){
+      for(const phrase of ['转入'+product,product+'转入','转出'+product,product+'转出']){
+        const row=parse(transaction({[field]:phrase,备注:'房租备用金'})).rows[0];
+        assert.equal(row.entry.kind,'transfer',phrase);
+        assert.equal(row.selected,false);
+      }
+    }
+  }
+});
+
+test('provider preambles identify generic exports, unknown sources require review',()=>{
+  const lines='交易时间,商品描述,收/支,金额,支付状态,交易流水号\n2026-06-13,晚餐,支出,12.40,支付成功,000123';
+  const wx=F.importText('微信支付账单明细\n'+lines);
+  assert.equal(wx.provider,'wechat');
+  assert.ok(check(wx,[parse(transaction()).rows[0].entry]).rows[0].duplicate);
+  assert.equal(F.importText('支付宝交易明细\n'+lines).provider,'alipay');
+  const [unknown]=F.importText(lines).rows;
+  assert.equal(unknown.entry.source,'csv');
+  assert.equal(unknown.selected,false);
+  assert.match(unknown.warning,/支付平台/);
+});
+
+test('unstyled Excel serials honor the 1900 leap anomaly and leave short CSV years alone',()=>{
+  const preview=parse(...[1,59,60,61,9999,'仅时间'].map(交易时间=>transaction({交易时间})));
+  assert.deepEqual(preview.rows.map(r=>r.entry.date),['1900-01-01','1900-02-28','1900-03-01','1927-05-17']);
+  assert.deepEqual(preview.errors.map(r=>r.rowNumber),[4,7]);
+  assert.match(preview.errors[0].message,/1900-02-29/);
+  assert.match(preview.errors[1].message,/时间/);
+  assert.throws(()=>F.importText('交易时间,收/支,金额\n2026,支出,1'),/日期/);
+});
+
+test('sparse worksheet notes and blank lines retain source positions without weakening CSV checks',()=>{
+  const header=['日期','类型','分类','金额','备注'],row=['2026-03-01','支出','餐饮美食','6.70'];
+  const preview=F.importRows([header,[],row,['',''],[...row,'茶']]);
+  assert.deepEqual(preview.rows.map(r=>[r.rowNumber,r.entry.note]),[[3,''],[5,'茶']]);
+  assert.throws(()=>F.importRows([header,[],[...row.slice(0,3),'?']]),/第 3 行/);
+  assert.throws(()=>F.importText(header.join(',')+'\n'+row.join(',')),/列数/);
+});
+
+test('missing amounts in reordered statement rows are reported even when the row starts with 支出',()=>{
+  const preview=F.importText('收/支,交易时间,金额,交易单号\n支出,2026-06-01,,A\n收入,2026-06-01,,\n支出,2026-06-02,4,B\n共 3 笔');
+  assert.deepEqual(preview.errors.map(r=>r.rowNumber),[2,3]);
+  assert.ok(preview.errors.every(r=>r.message.includes('金额')));
+  assert.equal(preview.rows.length,1);
+});
+
+test('subsecond refund events survive text and serial imports, with canonical legacy hours',()=>{
+  const row=交易时间=>transaction({交易时间,交易类型:'退款','收/支':'收入',当前状态:'退款成功'});
+  const [first,later,repeat]=check(parse(row('2025-01-01 12:00:00.100'),row('2025-01-01 12:00:00.900'),row('45658.5000011574074'))).rows;
+  assert.equal(first.entry.sourceEvent,'refund:2025-01-01:12:00:00.1:1240');
+  assert.equal(later.entry.sourceEvent,'refund:2025-01-01:12:00:00.9:1240');
+  assert.ok(!later.duplicate&&repeat.duplicate);
+  const legacy=sourceEvent=>F.sourceKey({...first.entry,sourceEvent:'refund:2025-01-01:'+sourceEvent+':1240'});
+  assert.equal(legacy('9:05:06.100'),legacy('09:05:06.1'));
+  assert.equal(legacy('9:05:06.000'),legacy('09:05:06'));
+  assert.notEqual(legacy('9:05'),legacy('09:05:00'));
+});
+
+test('dedicated refunds retain a reliable original ID and distrust 16 digit numeric worksheet IDs',()=>{
+  const row=transaction({交易类型:'退款','收/支':'收入',当前状态:'退款成功',交易单号:'0012345678901234'});
+  const refund=[...row,'R1'],numeric=[...row,'R2'],badRefund=[...row,'1234567890123456'];
+  numeric.numericIdColumns=new Set([wechat.indexOf('交易单号')]);
+  badRefund.numericIdColumns=new Set([wechat.length]);
+  const [literal,damaged,unreliable]=F.importRows([[...wechat,'退款单号'],refund,numeric,badRefund]).rows;
+  assert.equal(literal.entry.paymentId,'0012345678901234');
+  assert.equal(literal.entry.sourceId,'R1');
+  assert.equal(damaged.entry.paymentId,undefined);
+  assert.match(damaged.warning,/精度/);
+  assert.equal(unreliable.entry.sourceId,'');
+  assert.match(unreliable.warning,/精度/);
+});
+
+test('a suspected split amount in a CSV note needs review, without treating short order IDs as amounts',()=>{
+  const prefix='交易时间,收/支,交易分类,交易状态,金额,';
+  const row='\n2026-12-01,支出,餐饮美食,交易成功,';
+  const parse=(column,values)=>F.importText(prefix+column+row+values).rows[0];
+  const suspect=parse('备注','1,234.56');
+  assert.equal(suspect.selected,false);
+  assert.match(suspect.warning,/千位/);
+  assert.equal(parse('交易订单号','1,234').selected,true);
+  assert.equal(parse('备注','"1,234.56",午餐').entry.amount,123456);
+  assert.equal(parse('备注','1.00,234.56').selected,true);
+});

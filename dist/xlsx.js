@@ -110,6 +110,12 @@
     if (el) for (const node of el.children) if (node.localName === name) yield node;
   }
   const first = (el, name) => children(el, name).next().value;
+  function singleton(el, name) {
+    const matches = children(el, name);
+    const item = matches.next().value;
+    if (!matches.next().done) throw Error(damaged);
+    return item;
+  }
 
   // Only materialize a bounded set of rows (or shared strings) at a time.
   // Preserve root and sheetData namespace declarations on every fragment.
@@ -124,8 +130,13 @@
     // Comments and CDATA may contain apparent row boundaries. Do not split them.
     if (/<!|<\?(?!xml\s)/i.test(text)) throw Error('大型表格包含不支持的 XML 标记，请另存为 CSV。');
     const root = /^\s*(?:<\?xml\s[^<>]*>\s*)?<((?:[\w.-]+:)?(?:worksheet|sst))(?:\s[^<>]*)?>/.exec(text);
-    const section = worksheet ? /<((?:[\w.-]+:)?sheetData)(?:\s[^<>]*)?>/.exec(text) : root;
-    if (!root || !section || section[0].endsWith('/>')) throw Error(damaged);
+    const section = worksheet ? /<((?:[\w.-]+:)?sheetData)(?:\s[^<>]*)?\/?>/.exec(text) : root;
+    if (!root || !section) throw Error(damaged);
+    if (section[0].endsWith('/>')) {
+      visit(parseXml(text, tag));
+      return;
+    }
+    if (worksheet && /<(?:[\w.-]+:)?sheetData(?=[\s/>])/.test(text.slice(section.index + section[0].length))) throw Error(damaged);
     let from = section.index + section[0].length;
     const end = text.lastIndexOf('</' + section[1]);
     if (end < from || from + text.length - end > 2 * MB) throw Error(damaged);
@@ -179,8 +190,11 @@
       throw Error('表格日期无效，请核对日期格式。');
     }
     const start = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, day < 60 ? 31 : 30);
-    const time = Math.min(86399, Math.round((n - day) * 86400)) * 1000;
-    return new Date(start + day * 86400000 + time).toISOString().slice(0, 19).replace('T', ' ');
+    const ms = Math.round((n - day) * 86400000);
+    const whole = Math.round(ms / 1000) * 1000;
+    // Remove floating point noise around a second but keep subsecond refunds distinct.
+    const time = Math.abs(ms - whole) <= 1 ? Math.min(86399000, whole) : ms;
+    return new Date(start + day * 86400000 + time).toISOString().replace('T', ' ').replace(/0*Z$/, '').replace(/\.$/, '');
   }
 
   // Decode SpreadsheetML escapes once, so _x005F_x000D_ remains literal _x000D_.
@@ -196,8 +210,8 @@
   function cellValue(cell, context, isAmount) {
     if (first(cell, 'f')) throw Error('表格包含公式，请将公式粘贴为值，或直接使用支付平台导出的账单。');
     const type = cell.getAttribute('t') ?? 'n';
-    const raw = first(cell, 'v')?.textContent || '';
-    if (type === 'inlineStr') return stringValue(first(cell, 'is'));
+    const raw = singleton(cell, 'v')?.textContent || '';
+    if (type === 'inlineStr') return stringValue(singleton(cell, 'is'));
     if (type === 's') {
       if (!/^\d+$/.test(raw) || Number(raw) >= context.shared.length) throw Error('表格共享文本索引无效。');
       return context.shared[Number(raw)];
@@ -206,7 +220,7 @@
     if (!['n', 'str', 'd'].includes(type)) throw Error(damaged);
     if (type === 'n' && raw) {
       const format = context.dates.get(Number(cell.getAttribute('s')));
-      if (format === 'time') throw Error('表格含有仅显示时间的单元格，请将交易时间改为完整日期和时间。');
+      if (format === 'time') return '仅时间';
       if (format) {
         const timestamp = excelDate(raw, context.date1904);
         return format === 'date' && Number.isInteger(Number(raw)) ? timestamp.slice(0, 10) : timestamp;
@@ -223,7 +237,7 @@
   }
 
   function readRows(sheet, context, rows) {
-    const data = first(sheet, 'sheetData');
+    const data = singleton(sheet, 'sheetData');
     if (!data) throw Error(damaged);
     for (const row of children(data, 'row')) {
       const line = Number(row.getAttribute('r') || rows.length + 1);
@@ -244,6 +258,12 @@
         if (column <= values.length) throw Error(damaged);
         if (column > 80) throw Error('工作表超过 80 列，请使用原始对账文件。');
         const value = cellValue(cell, context, context.amountColumn === column);
+        // Keep the exact digits for display and tell the importer which IDs may
+        // have been rounded by a spreadsheet before it wrote the XML.
+        if ((cell.getAttribute('t') ?? 'n') === 'n' && /^\d{16,}$/.test(value)) {
+          if (!values.numericIdColumns) Object.defineProperty(values,'numericIdColumns',{value:new Set()});
+          values.numericIdColumns.add(column - 1);
+        }
         if (value.length > 4000) throw Error('单元格文本过长，请使用原始对账文件。');
         context.characters += value.length;
         if (context.characters > 50 * MB) throw Error(tooLarge);
@@ -267,14 +287,20 @@
     if (sheets.length > 10) throw Error('工作表超过 10 个，请另存交易工作表后分次导入。');
     const links = parseXml(await part('xl/_rels/workbook.xml.rels'), 'Relationships');
     const targets = new Map();
+    let stringTable;
     for (const rel of children(links, 'Relationship')) {
       if (rel.getAttribute('TargetMode') === 'External') continue;
       const id = rel.getAttribute('Id');
       if (!id || targets.has(id)) throw Error(damaged);
-      targets.set(id, rel.getAttribute('Target'));
+      const target = rel.getAttribute('Target');
+      targets.set(id, target);
+      if (rel.getAttribute('Type')?.endsWith('/sharedStrings')) {
+        if (stringTable || !/^(?:\/xl\/|\.\/)?(?:[\w-]+\/)*[\w.-]+\.xml$/.test(target)) throw Error(damaged);
+        stringTable = 'xl/' + target.replace(/^(?:\/xl\/|\.\/)/, '');
+      }
     }
     const shared = [];
-    await visitXml(await part('xl/sharedStrings.xml', true), 'sst', root => {
+    await visitXml(await part(stringTable || 'xl/sharedStrings.xml', !stringTable), 'sst', root => {
       for (const item of children(root, 'si')) {
         const str = stringValue(item);
         if (shared.length >= 1000000 || str.length > 4000) throw Error(tooLarge);
