@@ -105,6 +105,61 @@ test('quantities, phone numbers and order identifiers are not extra expenses', (
   assert.throws(() => P.parseEntries('午饭38.001元', '2026-09-12'));
   assert.throws(() => P.parseEntries('午饭-38元', '2026-09-12'));
 });
+test('drafts keep grouped amounts intact and reject ambiguous or partially parsed amounts', () => {
+  const parse = text => P.parseEntries(text, '2026-09-01');
+  assert.deepEqual(parse('工资1,234元，午饭25.50元').map(e => [e.type, e.amount]), [['income', 123400], ['expense', 2550]]);
+  assert.equal(parse('3月12日 工资1,234,567.89元')[0].amount, 123456789);
+  for (const text of ['工资1,23元', '工资3月1234元', '工资3月12元', '午饭38元打车26.555元']) {
+    assert.throws(() => parse(text), /金额/, text);
+  }
+});
+test('a date applies to its own clause and following entries, never earlier ones', () => {
+  const dates = text => P.parseEntries(text, '2026-09-01').map(e => e.date);
+  assert.deepEqual(dates('午饭38元，昨天打车26元'), ['2026-09-01', '2026-08-31']);
+  assert.deepEqual(dates('昨天午饭38元，今天打车26元，晚餐50元'), ['2026-08-31', '2026-09-01', '2026-09-01']);
+  assert.deepEqual(dates('2024-02-29午饭38元，晚餐50元'), ['2024-02-29', '2024-02-29']);
+});
+test('only month separators expand a range, and a named year applies to its endpoints', () => {
+  const months = text => P.parseQuestion(text, '2026-12').months;
+  assert.deepEqual(months('1月和3月支出至少100元'), ['2026-03', '2026-01']);
+  assert.deepEqual(months('1月和3月支出100元以上'), ['2026-03', '2026-01']);
+  assert.deepEqual(months('去年3月支出'), ['2025-03']);
+  assert.deepEqual(months('2025年1月至3月支出'), ['2025-03', '2025-02', '2025-01']);
+  assert.deepEqual(months('去年12月到今年2月支出'), ['2026-02', '2026-01', '2025-12']);
+});
+test('bounds retain the strictest limits, and quoted note text cannot select a category', () => {
+  const query = text => P.parseQuestion(text, '2026-09');
+  const q = query('本月支出大于100元且至少200元且大于200元且至多500元且小于500元');
+  assert.deepEqual(q.bounds, [{op:'gt', amount:20000}, {op:'lt', amount:50000}]);
+  assert.equal(q.noteKeyword, '');
+  assert.throws(() => query('支出超过12.345元'), /两位小数/);
+  assert.throws(() => query('支出12.345元以上'), /两位小数/);
+  assert.throws(() => query('早餐和午餐花了多少'), /分开查询/);
+  const entry = { id:'phone', date:'2026-09-02', type:'expense', category:'居家生活', note:'手机话费', amount:5900 };
+  const packet = P.packet({entries:[entry], budgets:{}}, '2026-09', query('备注包含“手机”支出'));
+  assert.equal(packet.payload.data.periods[0].expense, 5900);
+  assert.ok(!JSON.stringify(packet.payload).includes('手机'));
+});
+test('income ranking and comparisons use income facts without treating a budget as unspent', () => {
+  const entries = [
+    {id:'jan',date:'2026-01-01',type:'income',category:'工资薪酬',amount:10000,note:''},
+    {id:'feb',date:'2026-02-01',type:'income',category:'工资薪酬',amount:12000,note:''},
+    {id:'extra',date:'2026-02-01',type:'income',category:'兼职收入',amount:3000,note:''},
+    {id:'meal',date:'2026-02-01',type:'expense',category:'餐饮美食',amount:6000,note:''}
+  ];
+  const book = {entries, budgets:{'2026-02':6000}};
+  const data = text => P.packet(book, '2026-02', P.parseQuestion(text, '2026-02')).payload.data;
+  const review = data('本月收入分析');
+  assert.equal(review.periods[0].budget, null);
+  assert.ok(!review.facts.some(f => ['remaining','budget','expense'].includes(f.metric)));
+  const ranked = data('本月收入排行').facts.filter(f => f.metric==='category');
+  assert.deepEqual(ranked.map(f => [f.category,f.value]), [['工资薪酬',12000],['兼职收入',3000]]);
+  const compared = data('本月和上月收支对比').facts.slice(0,6);
+  assert.deepEqual(compared.map(f => [f.metric,f.value]), [
+    ['income',15000],['income',10000],['difference',5000],
+    ['expense',6000],['expense',0],['difference',6000]
+  ]);
+});
 test('two tabs adding different records merge without overwriting, while conflicting edits reject', () => {
   const base = { entries: [], budgets: {} };
   const a = { id: 'a', date: '2026-09-12', type: 'expense', category: '餐饮美食', amount: 100, note: 'A' };

@@ -40,8 +40,7 @@
     if (!ai.status?.available) return;
     const card = document.querySelector('.insight-card');
     if (!card) return;
-    const prepared = P.packet(book(), state.month);
-    const cached = ai.cache.get(cacheKey(prepared));
+    const cached = ai.cache.size ? ai.cache.get(cacheKey(P.packet(book(), state.month))) : null;
     card.classList.add('ai-review-card');
     card.innerHTML = `<div class="ai-review-icon">${icon('sparkles')}</div><div><div class="ai-card-topline"><h3>本月 AI 复盘</h3><span class="ai-small-badge">脱敏分析</span></div><p>${cached ? esc(cached.result.summary.slice(0, 72)) + (cached.result.summary.length > 72 ? '…' : '') : '看见收支变化，找到值得留意的消费。'}</p><button class="text-button" data-ai-action="review">${cached ? '查看复盘' : '生成月度复盘'} ${icon('arrowRight')}</button></div>`;
   }
@@ -129,7 +128,20 @@
       if (ai.controller === controller) { ai.busy = false; ai.controller = null; if (assistant.open) renderAssistant(); }
     }
   }
-  assistant.addEventListener('close', () => { ai.controller?.abort(); void window.MoonChat.stop(); });
+  function cancelGeneration() {
+    ai.controller?.abort();
+    ai.controller = null;
+    ai.busy = false;
+  }
+  function changeQuestion(value) {
+    cancelGeneration();
+    ai.question = value;
+    ai.prepared = null;
+    ai.response = null;
+    ai.error = '';
+    ai.filterDirty = false;
+  }
+  assistant.addEventListener('close', () => { cancelGeneration(); void window.MoonChat.stop(); });
 
   function openSmart() {
     if (ai.saving) return;
@@ -201,7 +213,7 @@
 
   document.addEventListener('click', event => {
     const button = event.target.closest('button'); if (!button) return;
-    if (button.dataset.aiShortcut !== undefined) { ai.question = shortcuts[Number(button.dataset.aiShortcut)]; ai.prepared = null; ai.response = null; ai.error = ''; renderAssistant(); return; }
+    if (button.dataset.aiShortcut !== undefined) { changeQuestion(shortcuts[Number(button.dataset.aiShortcut)]); renderAssistant(); return; }
     if (button.dataset.aiRemove !== undefined) { if (ai.saving) return; try { syncDrafts(Number(button.dataset.aiRemove)); ai.drafts.splice(Number(button.dataset.aiRemove), 1); draftHTML(); } catch (error) { $('#smart-error').textContent = error.message; } return; }
     const action = button.dataset.aiAction;
     if (action === 'open') openAssistant('chat');
@@ -210,7 +222,7 @@
     if (action === 'smart') openSmart();
     if (['tab-review', 'tab-question', 'tab-chat'].includes(action)) {
       void window.MoonChat.stop();
-      ai.controller?.abort(); ai.controller = null; ai.busy = false; ai.tab = action.slice(4); ai.filterDirty = false; ai.error = ''; ai.response = null;
+      cancelGeneration(); ai.tab = action.slice(4); ai.filterDirty = false; ai.error = ''; ai.response = null;
       ai.prepared = ai.tab === 'review' ? P.packet(book(), state.month) : null;
       if (ai.prepared) ai.response = ai.cache.get(cacheKey(ai.prepared)) || null;
       renderAssistant();
@@ -222,7 +234,7 @@
       renderAssistant();
     }
     if (action === 'generate') void generate();
-    if (action === 'regenerate') { ai.response = null; void generate(true); }
+    if (action === 'regenerate') void generate(true);
     if (action === 'copy-report' && ai.response) {
       const prepared = ai.prepared, result = ai.response.result;
       const report = `月见财务复盘\n${prepared.scope}\n\n${result.summary}\n\n${prepared.payload.data.facts.map(f => `${prepared.labels[f.id].title}：${prepared.labels[f.id].display}`).join('\n')}\n\n${result.insights.map(i => i.explanation).join('\n')}\n\n${result.suggestions.join('\n')}`;
@@ -241,14 +253,18 @@
   });
   document.addEventListener('input', event => {
     if (event.target.closest('#ai-query-form')) {
-      ai.filterDirty = true; ai.response = null; ai.controller?.abort(); ai.controller = null; ai.busy = false;
+      if (ai.filterDirty) return;
+      ai.filterDirty = true; ai.response = null; cancelGeneration();
+      const prepare = $('#ai-dialog [data-ai-action="prepare"]');
+      if (prepare) prepare.disabled = false;
       const content = $('#ai-prepared-content');
       if (content) content.innerHTML = '<p class="ai-footnote">条件已修改，请点击“应用条件，重新统计”后再发送。</p>';
       return;
     }
     if (event.target.id !== 'ai-question') return;
-    ai.question = event.target.value; ai.prepared = null; ai.response = null;
-    ai.controller?.abort(); ai.controller = null; ai.busy = false;
+    ai.question = event.target.value;
+    if (!ai.prepared && !ai.error && !ai.busy) return;
+    changeQuestion(ai.question);
     const questionBox = event.target.closest('.ai-question-box');
     while (questionBox.nextElementSibling) questionBox.nextElementSibling.remove();
     questionBox.insertAdjacentHTML('afterend', '<div class="ai-question-empty">问题已修改，请重新在本地确认查询范围。</div>');
@@ -293,7 +309,7 @@
       if (!key && !ai.status?.configured) throw Error('请填写 DeepSeek API Key。Key 不会回传到聊天中。');
       await apiRequest('/api/settings', { apiKey: key, model: $('#ai-model').value.trim() });
       $('#ai-key').value = ''; await loadStatus(); ai.cache.clear(); settings.close(); toast('AI 设置已保存，可在发送前查看脱敏内容。');
-      if (assistant.open) renderAssistant();
+      if (assistant.open && !ai.filterDirty && ai.tab !== 'chat') renderAssistant();
     } catch (error) { $('#ai-settings-error').textContent = error.message; }
     finally { $('#ai-save-settings').disabled = false; }
   });
