@@ -27,11 +27,16 @@ const compact=n=>(n/100).toLocaleString('zh-CN',{maximumFractionDigits:2});
 const monthLabel=m=>`${m.slice(0,4)} 年 ${Number(m.slice(5))} 月`;
 const STORAGE='moonledger.v1';
 let storageProblem='', initialized=false, recoveryMode='';
+const unavailableNotice='浏览器不允许访问本地存储。请允许此站点保存数据，然后刷新页面。';
+function readStorage(){
+  try{return localStorage.getItem(STORAGE);}
+  catch{throw Error(unavailableNotice);}
+}
 const emptyBook=()=>L.validateBook({entries:[],budgets:{}});
 function readInitialBooks(){
   const books={mode:'demo',own:emptyBook(),demo:L.validateBook(L.demoBook())};
   try {
-    const raw=localStorage.getItem(STORAGE);
+    const raw=readStorage();
     if(raw===null)return books;
     initialized=true;
     const parsed=JSON.parse(raw);
@@ -45,8 +50,8 @@ function readInitialBooks(){
       }
     }
     if(recoveryMode)books.mode=recoveryMode;
-  } catch {
-    storageProblem='本地账本无法读取，保存已暂停。请先导出原始数据，再恢复备份。';
+  } catch(error) {
+    storageProblem=error.message===unavailableNotice?unavailableNotice:'本地账本无法读取，保存已暂停。请先导出原始数据，再恢复备份。';
   }
   return books;
 }
@@ -54,7 +59,7 @@ const state={...readInitialBooks(),month:L.monthNow(),view:'overview',filter:'al
 const book=()=>state[state.mode];
 const removedNotice='本地账本已在另一个页面移除。请先导出当前账本，然后刷新。';
 function storedBooks(){
-  const raw=localStorage.getItem(STORAGE);
+  const raw=readStorage();
   if(raw===null){
     if(initialized)throw Error(removedNotice);
     return {own:state.own,demo:state.demo};
@@ -82,7 +87,7 @@ async function commit(next,message,options={}){
       if(state.mode!==mode||options.expectedMode&&mode!==options.expectedMode)throw Error('账本已切换，请重新核对。');
       let latest;
       if(recovering){
-        if(localStorage.getItem(STORAGE)!==options.recoverRaw)throw Error('原始数据已变化，请重新检查后恢复。');
+        if(readStorage()!==options.recoverRaw)throw Error('原始数据已变化，请重新检查后恢复。');
         latest={own:state.own,demo:state.demo};
         if (options.recoverRaw) {
           const other=mode==='demo'?'own':'demo';
@@ -90,7 +95,20 @@ async function commit(next,message,options={}){
           try { snapshot=JSON.parse(options.recoverRaw); } catch { /* An unreadable file was downloaded before recovery. */ }
           if (snapshot && Object.hasOwn(snapshot, other)) {
             try { latest[other]=L.validateBook(snapshot[other]); }
-            catch { throw Error('另一个账本也无法读取，请先导出原始数据，避免覆盖。'); }
+            catch {
+              // Repair one book at a time. Keep the other payload intact and
+              // block normal writes until its own replacement is confirmed.
+              if(!options.replace||JSON.stringify(book())!==JSON.stringify(base))throw Error('账本已变化，请重新核对。');
+              const restored=L.validateBook(next);
+              localStorage.setItem(STORAGE,JSON.stringify({...snapshot,version:2,mode:other,[mode]:restored}));
+              initialized=true;
+              state[mode]=restored;
+              state.mode=recoveryMode=other;
+              storageProblem='已恢复一个账本。请继续恢复'+(other==='own'?'我的账本':'示例账本')+'，完成前保存仍暂停。';
+              render();
+              toast(storageProblem);
+              return true;
+            }
           }
         }
       } else latest=storedBooks();
@@ -180,7 +198,20 @@ function exportFallback(name,content){$('#export-fallback').hidden=false;$('#exp
 function exportJSON(){const name=`月见-${state.mode==='demo'?'示例':'我的账本'}-${L.localDate()}.json`,content=JSON.stringify({app:'moonledger',version:2,exportedAt:new Date().toISOString(),...book()});download(name,content,'application/json;charset=utf-8');exportFallback(name,content);toast('备份已生成；如果下载未开始，可使用备用保存方式。');}
 function exportCSV(){const name=`月见-${state.mode==='demo'?'示例-':''}${state.month}.csv`,content=L.exportCSV(L.forMonth(book(),state.month).sort((a,b)=>b.date.localeCompare(a.date)));download(name,content,'text/csv;charset=utf-8');if(!$('#data-dialog').open)openData();exportFallback(name,content);toast('CSV 已生成；如果下载未开始，可使用备用保存方式。');}
 let pendingImport=null;
-function openData(){pendingImport=null;$('#export-fallback').hidden=true;$('#export-content').value='';$('#import-preview').hidden=true;$('#import-error').textContent='';$('#import-file').value='';$('#data-context').textContent=`当前是${state.mode==='demo'?'「示例账本」':'「我的账本」'}，共 ${book().entries.length} 笔账单。导入和导出只影响当前账本。`;if(storageProblem){$('#data-context').innerHTML=esc(storageProblem)+' <button class="text-button" id="export-raw">导出原始数据</button>';$('#clear-book').disabled=true;}else $('#clear-book').disabled=false;$('#data-dialog').showModal();}
+function openData(){
+  pendingImport=null;
+  $('#export-fallback').hidden=true;
+  $('#export-content').value='';
+  $('#import-preview').hidden=true;
+  $('#import-error').textContent='';
+  $('#import-file').value='';
+  const unavailable=storageProblem===unavailableNotice;
+  $('#choose-import').disabled=unavailable;
+  $('#clear-book').disabled=!!storageProblem;
+  $('#data-context').textContent=storageProblem||`当前是${state.mode==='demo'?'「示例账本」':'「我的账本」'}，共 ${book().entries.length} 笔账单。导入和导出只影响当前账本。`;
+  if(storageProblem&&!unavailable)$('#data-context').insertAdjacentHTML('beforeend',' <button class="text-button" id="export-raw">导出原始数据</button>');
+  $('#data-dialog').showModal();
+}
 async function mergeImport(){if(!pendingImport)return false;if(storageProblem){$('#import-error').textContent='当前原始数据损坏，请选择完整 JSON 备份并使用替换恢复。';return false;}try{const result=window.MoonFeatures.mergeBackup(book(),pendingImport);if(await commit(result.next,`已导入 ${result.added} 笔，跳过 ${result.skipped} 笔重复记录，并合并模板与预算。`)){$('#data-dialog').close();pendingImport=null;return true;}}catch(error){$('#import-error').textContent=error.message;}return false;}
 document.addEventListener('click',async event=>{
   const button=event.target.closest('button,a.brand');if(!button)return;
@@ -214,7 +245,9 @@ document.addEventListener('click',async event=>{
       return;
     }
     const incoming=replace?pendingImport:emptyBook();
-    const recoverRaw=storageProblem?localStorage.getItem(STORAGE):undefined;
+    let recoverRaw;
+    try{if(storageProblem)recoverRaw=readStorage();}
+    catch(error){$('#import-error').textContent=error.message;return;}
     const target=expectedMode==='demo'?'示例账本':'我的账本';
     const label=replace?'替换':'清空';
     return showConfirm(`确定${label}「${target}」？`,`当前 ${expectedBook.entries.length} 笔记录、预算和模板将被${label}。建议先导出完整备份。`,'确认'+label,async()=>{
@@ -225,13 +258,31 @@ document.addEventListener('click',async event=>{
       return ok;
     });
   }
-  if(action==='export-raw'){const raw=localStorage.getItem(STORAGE);if(raw)download('月见-原始数据恢复.txt',raw,'text/plain;charset=utf-8');return;}
+  if(action==='export-raw'){
+    try{
+      const raw=readStorage();
+      if(raw!==null)download('月见-原始数据恢复.txt',raw,'text/plain;charset=utf-8');
+      else $('#import-error').textContent='本地存储中没有原始数据。';
+    }catch(error){$('#import-error').textContent=error.message;}
+    return;
+  }
 });
 document.addEventListener('change',event=>{
   if(event.target.name==='type')populateCategories(event.target.value);
   if(event.target.id==='category-filter'){state.category=event.target.value;state.page=1;render();}
 });
-document.addEventListener('input',event=>{if(event.target.id==='search-transactions'){state.search=event.target.value;state.page=1;const start=event.target.selectionStart,end=event.target.selectionEnd;render();$('#search-transactions').focus();$('#search-transactions').setSelectionRange(start,end);}});
+function updateTransactionSearch(event){
+  const input=event.target;
+  if(input.id!=='search-transactions'||event.isComposing||state.search===input.value)return;
+  state.search=input.value;
+  state.page=1;
+  const {selectionStart,selectionEnd}=input;
+  render();
+  $('#search-transactions').focus();
+  $('#search-transactions').setSelectionRange(selectionStart,selectionEnd);
+}
+document.addEventListener('input',updateTransactionSearch);
+document.addEventListener('compositionend',updateTransactionSearch);
 let entrySaving=false;
 $('#entry-form').addEventListener('submit',async event=>{event.preventDefault();if(entrySaving)return;entrySaving=true;$('#entry-form button[type="submit"]').disabled=true;try{if(state.mode!==entryBase?.mode)throw Error('账本已切换，请重新打开记账表单。');const id=$('#entry-id').value,type=$('#entry-form input[name="type"]:checked').value;const entry=L.validateEntry({...entryBase.entry,...(window.MoonFeaturesUI?.entryExtras()||{}),id:id||L.uid(),type,amount:L.cents($('#entry-amount').value),date:$('#entry-date').value,category:$('#entry-category').value,note:$('#entry-note').value.trim()});const entries=id?book().entries.map(e=>e.id===id?entry:e):[...book().entries,entry];if(await commit({...book(),entries},id?'账单已更新':'账单已保存',{expectedEntry:entryBase.entry})){$('#entry-dialog').close();setMonth(entry.date.slice(0,7));}}catch(e){$('#entry-error').textContent=e.message;}finally{entrySaving=false;$('#entry-form button[type="submit"]').disabled=false;}});
 let readVersion=0;
@@ -254,13 +305,11 @@ $('#import-file').addEventListener('change',async event=>{
     const raw=JSON.parse(content);
     if(raw.app!=='moonledger'||![1,2].includes(raw.version))throw Error('不是受支持的月见备份。');
     const b=L.validateBook(raw);
-    if(!b.entries.length&&!Object.keys(b.budgets).length&&!Object.keys(b.categoryBudgets).length&&!b.recurring.length&&!b.ignoredDuplicates.length){
-      throw Error('文件中没有可导入的账单或预算。');
-    }
+    const empty=!b.entries.length&&!Object.keys(b.budgets).length&&!Object.keys(b.categoryBudgets).length&&!b.recurring.length&&!b.ignoredDuplicates.length;
     pendingImport=b;
     $('#import-preview').innerHTML=`<strong>读取成功 · ${b.entries.length} 笔账单 · ${b.recurring.length} 个固定模板 · ${Object.keys(b.budgets).length} 个月预算</strong>
-      <p>合并时跳过相同账单，保留已有设置。遇到无法区分的退款会暂停合并。</p>
-      <button class="button primary" id="merge-import">合并导入</button>
+      <p>${empty?'这是一份空备份，替换会清空当前账本的账单、预算和模板。':'合并会核对编号和平台交易，保留已有设置。请另行核对手记和平台流水是否重叠。'}</p>
+      <button class="button primary" id="merge-import" ${empty||storageProblem?'disabled':''}>合并导入</button>
       <button class="button secondary" id="replace-import">替换当前账本</button>`;
     $('#import-preview').hidden=false;
   }catch(error){
