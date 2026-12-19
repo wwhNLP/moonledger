@@ -160,7 +160,7 @@ process.stdout.write(JSON.stringify(questions.map(q => P.packet(book, '2026-09',
         self.assertEqual(server.validate_result(response, fixture()), response)
         grounded = {'summary': '餐饮净支出为38元。', 'insights': [{'factId': 'F0', 'explanation': 'P0净支出38元，记录共2笔。'}], 'suggestions': ['可根据已记录金额安排预算。']}
         self.assertEqual(server.validate_result(grounded, fixture()), grounded)
-        for unknown in ['你花了99999元', '净支出2元']:
+        for unknown in ['你花了99999元', '净支出2元', '支出为９９９元']:
             filtered = server.validate_result({'summary': unknown, 'insights': [], 'suggestions': []}, fixture())
             self.assertTrue(filtered['omittedNumericText'])
             self.assertNotIn(unknown, json.dumps(filtered, ensure_ascii=False))
@@ -182,6 +182,17 @@ process.stdout.write(JSON.stringify(questions.map(q => P.packet(book, '2026-09',
             'insights':[{'factId':'F0', 'explanation':s} for s in explanations]}, payload)
         self.assertEqual([i['explanation'] for i in result['insights']], explanations[1:3])
         self.assertTrue(result['omittedNumericText'])
+
+    def test_transaction_counts_are_not_calendar_days(self):
+        payload = fixture()
+        payload['data']['periods'][0]['days'] = 30
+        payload['data']['facts'][0].update(metric='count', value=2, unit='count')
+        payload['data']['facts'].append(dict(payload['data']['facts'][0],id='F1',value=7))
+        result = server.validate_result({'summary':'本期30天', 'suggestions':[], 'insights':[
+            {'factId':'F0','explanation':s} for s in ['本期共30笔','本期共７笔','本期共2笔','共２天']
+        ]}, payload)
+        self.assertEqual(result['summary'],'本期30天')
+        self.assertEqual(result['insights'],[{'factId':'F0','explanation':'本期共2笔'}])
 
     def test_invalid_model_schema_is_an_upstream_error(self):
         payload = {'task':'categorize', 'data':{'candidates':[{'id':'T0','typeHint':'expense'}]}}

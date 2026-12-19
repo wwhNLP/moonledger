@@ -15,6 +15,7 @@ import signal
 import socket
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import zipfile
@@ -238,18 +239,20 @@ def validate_model_fields(result, payload):
     # Permit grounded numbers, instead of rejecting an otherwise valid answer
     # simply because it repeats the locally computed daily average.
     money_numbers = {row['value'] for row in payload['data']['facts'] if row['unit'] == 'cents'}
-    count_numbers = {row['value'] for row in payload['data']['facts'] if row['unit'] != 'cents'}
+    count_numbers = {row['value'] for row in payload['data']['facts'] if row['unit'] == 'count'}
+    day_numbers = {row['value'] for row in payload['data']['facts'] if row['unit'] == 'days'}
     for period in payload['data']['periods']:
         money_numbers.update(period[key] for key in ['income', 'expense', 'balance', 'budget'] if period[key] is not None)
         count_numbers.add(period['count'])
         if 'days' in period:
-            count_numbers.add(period['days'])
+            day_numbers.add(period['days'])
         money_numbers.update(row['amount'] for row in period['categories'])
     known_ids = {row['id'] for row in payload['data']['facts']} | {row['id'] for row in payload['data']['periods']}
     def text(value, limit, fact):
         if not isinstance(value, str) or not value.strip() or len(value) > limit:
             raise UserError('AI 返回内容不完整，请重试。', 502, 'AI_RESPONSE')
-        checked = re.sub(r'(?<![A-Za-z0-9])[FP]\d+(?!\d)', lambda match: '' if match.group() in known_ids else match.group(), value)
+        checked = unicodedata.normalize('NFKC', value)
+        checked = re.sub(r'(?<![A-Za-z0-9])[FP]\d+(?!\d)', lambda match: '' if match.group() in known_ids else match.group(), checked)
         invalid = False
         allowed = money_numbers
         if fact is not None:
@@ -260,7 +263,15 @@ def validate_model_fields(result, payload):
             amount = Decimal(digits.replace(',', ''))
             if re.search(r'[−负-]', prefix):
                 amount = amount.copy_negate()
-            if not monetary and amount in count_numbers:
+            suffix = checked[match.end():].lstrip()
+            if not monetary and suffix.startswith(('笔', '天', '日')):
+                unit = 'count' if suffix.startswith('笔') else 'days'
+                values = count_numbers if unit == 'count' else day_numbers
+                if fact and fact['unit'] in ('count','days'):
+                    values = {fact['value']} if fact['unit'] == unit else set()
+                invalid |= amount not in values
+                continue
+            if not monetary and (amount in count_numbers or amount in day_numbers):
                 continue
             invalid |= amount.as_tuple().exponent < -2 or amount * 100 not in allowed
         if invalid or re.search(r'\d\s*[％%]|[零一二三四五六七八九十百千万亿]+\s*(?:元|％|%)', checked):
