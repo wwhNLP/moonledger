@@ -2,18 +2,59 @@
   'use strict';
   const L=root.Ledger||require('./ledger.js');
   const kindNames={normal:'普通收支',refund:'退款',reimbursement:'报销到账',transfer:'内部转账'};
-  const sourceKey=e=>e.source&&e.sourceId?JSON.stringify([e.source,e.sourceId,e.sourceEvent||((e.kind==='refund')?`refund:${e.date}:${e.amount}`:'payment')]):'';
-  const rules=[
-    ['餐饮美食',/餐饮|餐厅|午餐|晚餐|早餐|饭|外卖|咖啡|奶茶|火锅|美团|饿了么/],
-    ['居家生活',/房租|租金|水费|电费|燃气|物业|宽带|日用/],
-    ['交通出行',/打车|滴滴|地铁|公交|火车|铁路|高铁|机票|加油|停车|出行/],
-    ['医疗健康',/医院|药房|药店|挂号|医疗|体检|健康/],
-    ['学习成长',/书店|书籍|课程|学费|培训|教育/],
-    ['休闲娱乐',/电影|游戏|视频|音乐|会员|旅行|酒店|娱乐/],
-    ['购物消费',/购物|淘宝|天猫|京东|拼多多|商场|超市|服饰|数码/],
-    ['工资薪酬',/工资|薪酬|奖金/],['兼职收入',/兼职|稿费|项目款/],['投资收益',/利息|分红|理财收益/]
+  function sourceKey(e){
+    if(!e.source||!e.sourceId)return '';
+    const fallback=e.kind==='refund'?`refund:${e.date}:${e.amount}`:'payment';
+    return JSON.stringify([e.source,e.sourceId,e.sourceEvent||fallback]);
+  }
+  // A platform's actual category carries more information than a marketplace name.
+  const categoriesByLabel=new Map([
+    ['餐饮美食',/^(餐饮美食|美食餐饮|餐饮|食品酒水|食品饮料)$/],
+    ['居家生活',/^(居家生活|住房物业|生活缴费|充值缴费|家居家装|水电煤|通讯物流)$/],
+    ['购物消费',/^(购物消费|服饰装扮|日用百货|数码电器|美容美发|运动户外|母婴亲子|宠物|网购)$/],
+    ['交通出行',/^(交通出行|出行交通|爱车养车|交通工具)$/],
+    ['休闲娱乐',/^(休闲娱乐|文化休闲|酒店旅游|旅游度假)$/],
+    ['医疗健康',/^(医疗健康|医疗保健|医疗美容)$/],
+    ['学习成长',/^(学习成长|教育培训|文化教育|学习教育)$/],
+    ['工资薪酬',/^(工资薪酬|工资|薪资|工资收入|奖金)$/],
+    ['兼职收入',/^(兼职收入|兼职|稿费|劳务报酬)$/],
+    ['投资收益',/^(投资收益|理财收益|利息收入|分红)$/]
+  ]);
+  const categoryRules=[
+    ['医疗健康',/医院|药房|大药|药店|买药|挂号|医疗|体检|门诊|诊所|药品|医药|口腔|牙科|医保|就诊/],
+    ['交通出行',/打车|出租车|网约车|滴滴|地铁|公交|火车|铁路|高铁|机票|航班|航空|加油|停车|出行|乘车|单车|骑行|顺风车|过路费|通行费|12306|充电桩|汽车充电|车辆充电|洗车|油费/],
+    ['居家生活',/房租|租房|水电|租金|水费|(?<!充)电费|燃气|物业|宽带|话费|中国移动|中国联通|中国电信|供暖|家政|保洁|日用品/],
+    ['学习成长',/书店|书籍|图书|书城|教材|课程|学费|培训|教育|网课|考试费|报名费|知识付费/],
+    ['休闲娱乐',/电影|影院|游戏|视频|音乐|演出|演唱会|旅行|旅游|景区|门票|酒店|民宿|住宿|娱乐|健身|球馆|展览|KTV/i],
+    ['餐饮美食',/餐饮|餐厅|午餐|晚餐|早餐|午饭|晚饭|早饭|吃饭|饭店|饭堂|食堂|聚餐|餐费|外卖|咖啡|奶茶|火锅|小吃|面馆|快餐|汉堡|面包|蛋糕|烘焙|烧烤|茶饮|甜品|麦当劳|肯德基|星巴克|瑞幸|蜜雪冰城|喜茶|饿了么/],
+    ['购物消费',/购物|百货|商场|便利店|超市|服饰|数码|衣服|运动鞋|文具|化妆品|生鲜|菜市场|水果店/],
+    ['工资薪酬',/工资|薪酬|月薪|薪资|代发薪|奖金|年终奖/],
+    ['兼职收入',/兼职|稿费|项目款|劳务费|设计费|顾问费/],
+    ['投资收益',/利息|分红|理财收益|基金收益|余额宝收益|零钱通收益|股息/]
   ];
-  function inferCategory(text,type){return rules.find(([cat,re])=>L.categories[type].includes(cat)&&re.test(text))?.[0]||(type==='income'?'其他收入':'其他支出');}
+  function classify({label='',product='',merchant='',note=''},type){
+    const valid=category=>L.categories[type].includes(category);
+    const hits=[];
+    for(const [category,pattern] of categoriesByLabel){
+      if(valid(category)&&pattern.test(label))hits.push({category,reason:`平台分类「${label}」`});
+    }
+    for(const [name,value] of [['商品',product],['备注',note],['商户',merchant],['交易类型',label]]){
+      if(!value)continue;
+      for(const [category,pattern] of categoryRules){
+        if(!valid(category))continue;
+        const match=value.match(pattern);
+        if(match)hits.push({category,reason:`${name}含「${match[0]}」`});
+      }
+    }
+    if(!hits.length){
+      const platform=type==='expense'&&[product,merchant].join(' ').match(/淘宝|天猫|京东|拼多多/);
+      if(platform)return {category:'购物消费',categoryReason:`仅识别到「${platform[0]}」，请核对用途`,lowConfidence:true};
+      return {category:type==='income'?'其他收入':'其他支出',categoryReason:'未识别到明确用途',lowConfidence:true};
+    }
+    const {category,reason}=hits[0],conflict=hits.find(hit=>hit.category!==category);
+    return {category,categoryReason:conflict?`${reason}，但${conflict.reason}`:reason,lowConfidence:!!conflict};
+  }
+  function inferCategory(text,type){return classify({product:text},type).category;}
   function remaining(book,originalId,exceptId){const e=book.entries.find(e=>e.id===originalId);return e?e.amount-book.entries.filter(x=>x.relatedId===originalId&&x.id!==exceptId).reduce((s,x)=>s+x.amount,0):0;}
   function pendingClaims(book){return book.entries.filter(e=>e.pendingReimbursement&&!e.kind).map(e=>({...e,remaining:remaining(book,e.id)})).filter(e=>e.remaining>0);}
   function templateDate(template,month){const [year,m]=month.split('-').map(Number);return `${month}-${String(Math.min(template.day,new Date(year,m,0).getDate())).padStart(2,'0')}`;}
@@ -44,99 +85,275 @@
     const income=rows.reduce((s,r)=>s+r.income,0),expense=rows.reduce((s,r)=>s+r.expense,0);
     const end=String(year)===L.monthNow().slice(0,4)?Number(L.monthNow().slice(5)):12;
     const average=Math.round(rows.slice(0,end).reduce((s,r)=>s+r.expense,0)/end);
-    const categories=L.categories.expense.map((name,i)=>({name,color:L.colors[i],amount:months.reduce((s,month)=>s+(L.breakdown(book,month).find(c=>c.name===name)?.amount||0),0)})).sort((a,b)=>b.amount-a.amount);
+    const totals=new Map();
+    for(const month of months){
+      for(const category of L.breakdown(book,month)){
+        totals.set(category.name,(totals.get(category.name)||0)+category.amount);
+      }
+    }
+    const categories=L.categories.expense.map((name,i)=>({name,color:L.colors[i],amount:totals.get(name)||0})).sort((a,b)=>b.amount-a.amount);
     return {rows,income,expense,balance:income-expense,average,averageMonths:end,categories,count:rows.reduce((s,r)=>s+r.count,0),peak:rows.filter(r=>r.count).sort((a,b)=>b.expense-a.expense)[0]||null};
   }
   function budgetRows(book,month,today=L.localDate()){
     const breakdown=L.breakdown(book,month),[y,m]=month.split('-').map(Number),days=new Date(y,m,0).getDate();
-    const remainingDays=month<today.slice(0,7)?0:month===today.slice(0,7)?days-Number(today.slice(8))+1:days;
+    let remainingDays=days;
+    if(month<today.slice(0,7))remainingDays=0;
+    else if(month===today.slice(0,7))remainingDays=days-Number(today.slice(8))+1;
     return L.categories.expense.map((category,i)=>{const amount=book.categoryBudgets?.[month]?.[category]||0,spent=breakdown.find(c=>c.name===category)?.amount||0;return {category,color:L.colors[i],amount,spent,remaining:amount-spent,percent:amount?Math.max(0,spent/amount*100):0,daily:amount&&remainingDays?Math.floor(Math.max(0,amount-spent)/remainingDays):null,remainingDays};});
   }
   function parseDate(value){
-    const s=String(value).trim(),m=s.match(/^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})/);
-    if(m){const date=`${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`;if(L.validDate(date))return date;}
-    if(/^\d{5}(?:\.\d+)?$/.test(s)){const d=new Date(Date.UTC(1899,11,30)+Math.floor(Number(s))*86400000),date=d.toISOString().slice(0,10);if(L.validDate(date))return date;}
-    throw Error('无法识别日期，请使用有效的交易日期。');
+    const match=value.match(/^(\d{4})([-/.年])(\d{1,2})([-/.月])(\d{1,2})(日?)(?:[T\s]+([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.\d+)?)?)?$/);
+    if(match&&(match[2]==='年'?match[4]==='月':match[2]===match[4]&&!match[6])){
+      const [,y,,m,,d,,h,min,sec]=match;
+      const date=`${y}-${m.padStart(2,'0')}-${d.padStart(2,'0')}`;
+      if(L.validDate(date))return {date,time:h?`${h.padStart(2,'0')}:${min}:${sec||'00'}`:''};
+    }
+    if(/^\d{5}(?:\.\d+)?$/.test(value)){
+      const serial=Number(value),day=Math.floor(serial);
+      const ms=Math.min(86399999,Math.round((serial-day)*86400000));
+      const iso=new Date(Date.UTC(1899,11,30)+day*86400000+ms).toISOString();
+      const date=iso.slice(0,10);
+      if(L.validDate(date))return {date,time:serial===day?'':iso.slice(11,19)};
+    }
+    throw Error('无法识别交易日期或时间，请核对原文件。');
   }
-  const normalized=value=>String(value??'').replace(/^\uFEFF/,'').trim().replace(/[\s　]/g,'').replace(/（/g,'(').replace(/）/g,')');
+  const normalized=value=>String(value??'').normalize('NFKC').replace(/\s/g,'');
+  const clean=value=>/^(?:\/|-+|—|无)$/.test(value)?'':value;
+  const columnAliases={
+    date:['付款时间','支付时间','交易时间','交易日期','交易创建时间','日期'],
+    amount:['金额(元)','金额','交易金额(元)','交易金额','金额(人民币)'],
+    direction:['收/支','收支','收支类型','收支方向','收入/支出'],
+    label:['交易分类','交易类型','类型'],merchant:['交易对方','对方名称','商户名称','商家名称'],
+    product:['商品','商品说明','商品名称','商品描述'],status:['当前状态','交易状态','支付状态'],
+    id:['交易单号','交易订单号','交易号','微信支付订单号','支付宝交易号','交易流水号'],
+    refundId:['退款单号','退款订单号','退款交易号','退款流水号','微信退款单号','支付宝退款单号'],
+    note:['备注','交易备注'],refunded:['成功退款(元)','成功退款','退款金额(元)','退款金额']
+  };
+  function isHeader(row){
+    const keys=new Set(row.map(normalized));
+    return ['date','amount','direction'].every(key=>columnAliases[key].some(name=>keys.has(name)))||
+      ['日期','类型','分类','金额'].every(name=>keys.has(name));
+  }
+  function platformOf(header){
+    if(header.includes('微信支付订单号'))return 'wechat';
+    if(header.some(h=>['支付宝交易号','交易订单号','交易号'].includes(h)))return 'alipay';
+    if(header.some(h=>['交易单号','当前状态'].includes(h)))return 'wechat';
+    if(header.some(h=>['交易分类','交易创建时间','商品说明'].includes(h)))return 'alipay';
+    return header.includes('商品')?'wechat':'alipay';
+  }
+  function parseAmount(raw){
+    const value=raw.replace(/^[¥￥]/,'').replace(/元$/,'').trim().replaceAll('，',',');
+    if(value.includes(',')&&!/^[1-9]\d{0,2}(,\d{3})+(\.\d{1,2})?$/.test(value))throw Error('金额千位分隔符不正确，请核对原文件。');
+    return L.cents(value.replaceAll(',',''));
+  }
+
+  // A refunded purchase and a separately posted refund are two different events.
+  // Never manufacture a refund from the purchase's status or subtract it twice.
+  function transactionKind({direction,label,product,status,refunded}){
+    const neutral=['/','-','—','不计收支','不计支出','不计收入','其他'].includes(direction);
+    const received=['收入','收','收款'].includes(direction);
+    const paid=['支出','支','付款'].includes(direction);
+    const refund=(received||neutral)&&(/退款|退货|退费/.test(label)||/^(退款|退费)(成功|到账|完成)$/.test(status)||
+      (received&&/^(退款|退货|退费)/.test(product)&&!/(已|部分|全额)退款/.test(status)));
+    const reimbursement=received&&!refund&&/报销/.test(label+product);
+    const internal=neutral||/信用卡还款|花呗还款|借呗还款|白条还款|零钱提现|余额提现|^(提现|转入余额宝|余额宝转出|转入零钱通|零钱通转出|信用借还|内部转账)$/.test(label)||
+      /信用卡还款|花呗还款|借呗还款|白条还款|余额宝转入|余额宝转出|零钱通转入|零钱通转出/.test(product);
+    const type=received||refund?'income':'expense';
+    let kind='normal';
+    if(refund)kind='refund';
+    else if(reimbursement)kind='reimbursement';
+    else if(internal)kind='transfer';
+    const completed=/^(?:(?:支付|交易|收款|付款|转账|充值|提现|入账|扣款|转入|转出|还款|汇款)?成功|(?:朋友|对方)?已收钱|已收款|已到账|已入账|已存入(?:零钱|零钱通|余额)?|(?:交易)?完成|已完成|已支付|已转账|已转入零钱)$/.test(status)||
+      (refund&&/^(退款|退费)(成功|到账|完成)$/.test(status));
+    let warning='';
+    if(/关闭|失败|撤销|取消|待支付|未支付|待收款|待领取|等待|处理中|退款中|已退还|已退回|已过期|未完成|未成功/.test(status)){
+      warning='交易未完成或已退回，请核对是否实际收付';
+    }else if(!paid&&!received&&!neutral){
+      warning='收支方向未知，请核对';
+    }else if(refund||reimbursement){
+      warning=`疑似${refund?'退款':'报销'}到账，请核对金额并关联原支出`;
+    }else if(/退款|退货|退费/.test(status)||!!refunded&&!/^0+(\.0+)?$/.test(refunded)){
+      warning='原订单含退款信息，保留支付金额，请核对退款流水';
+    }else if(internal){
+      warning='疑似内部转账或还款，默认不计收支，请确认';
+    }else if(!completed){
+      warning='交易状态未识别，请确认是否已完成';
+    }
+    return {kind,type,warning,completed};
+  }
+
+  function platformRow(raw,columns,provider,rowNumber){
+    const get=key=>String(raw[columns[key]]??'').trim();
+    const dateValue=columns.dates.map(index=>clean(String(raw[index]??'').trim())).find(Boolean)||'';
+    const {date,time}=parseDate(dateValue);
+    const amount=parseAmount(get('amount'));
+    const label=normalized(get('label')),status=normalized(get('status')),direction=normalized(get('direction'));
+    const product=clean(get('product')),merchant=clean(get('merchant')),note=clean(get('note'));
+    const {kind,type,warning,completed}=transactionKind({label,status,direction,product,refunded:clean(get('refunded'))});
+    const recovery=kind==='refund'||kind==='reimbursement';
+    const classification=classify({label,product,merchant,note},recovery?'expense':type);
+    const description=[...new Set([merchant,product,note].filter(Boolean))].join(' · ');
+    const idField=kind==='refund'&&clean(get('refundId'))?'refundId':'id';
+    let sourceId=clean(get(idField).replace(/^'+/,'').replace(/^="(\d+)"$/,'$1'));
+    const warnings=[warning];
+    if(/^\d+(?:\.\d+)?[eE][+-]?\d+$/.test(sourceId)||
+      (typeof raw[columns[idField]]==='number'&&!Number.isSafeInteger(raw[columns[idField]]))){
+      sourceId='';
+      warnings.push('交易号精度可能已丢失，无法可靠去重，请重新导出');
+    }
+    const sourceEvent=kind==='refund'?`refund:${date}:${time}:${amount}`:'payment';
+    const entry=L.validateEntry({id:L.uid(),date,type,category:classification.category,amount,
+      note:(description||label||'导入账单').slice(0,100),kind,source:provider,sourceId,sourceEvent});
+    const message=warnings.filter(Boolean).join('；');
+    return {entry,rowNumber,status:status||'未知',warning:message,merchant,completed,sourceKey:sourceKey(entry),
+      ambiguousRefund:kind==='refund'&&!!sourceId&&idField==='id'&&!time,
+      categoryReason:classification.categoryReason,lowConfidence:classification.lowConfidence,
+      selected:!message&&!classification.lowConfidence,suspectedDuplicate:false};
+  }
   function importRows(rows){
     if(!Array.isArray(rows)||rows.length>50050)throw Error('一次最多读取 50,000 笔账单。');
-    const headerIndex=rows.findIndex(row=>{const h=row.map(normalized);return (h.includes('交易时间')||h.includes('交易创建时间')||h.includes('日期'))&&(h.includes('金额')||h.includes('金额(元)'))&&(h.includes('收/支')||h.includes('类型'));});
-    if(headerIndex<0)throw Error('没有识别到交易表头。请选择微信／支付宝对账 CSV、XLSX，或月见 CSV 模板。');
+    const headerIndex=rows.findIndex(isHeader);
+    if(headerIndex<0)throw Object.assign(Error('没有识别到交易表头。请选择微信／支付宝对账 CSV、XLSX，或月见 CSV 模板。'),{code:'NO_HEADER'});
     const header=rows[headerIndex].map(normalized);
     if(header.includes('日期')&&header.includes('类型')&&header.includes('分类')){
       const quote=v=>'"'+String(v??'').replaceAll('"','""')+'"';
       const csv=rows.slice(headerIndex).map(row=>row.map(quote).join(',')).join('\n');
-      return {provider:'csv',headerIndex,rows:L.importCSV(csv).map((entry,i)=>({entry,rowNumber:i+headerIndex+2,selected:true,status:'标准账单',warning:'',sourceKey:entry.source&&entry.sourceId?`${entry.source}:${entry.sourceId}`:''})),errors:[]};
+      const entries=L.importCSV(csv);
+      if(!entries.length)throw Error('文件中没有交易记录。');
+      return {provider:'csv',headerIndex,rows:entries.map((entry,i)=>({entry,rowNumber:i+headerIndex+2,
+        selected:true,status:'标准账单',warning:'',sourceKey:sourceKey(entry),merchant:'',
+        categoryReason:'月见原分类',lowConfidence:false,suspectedDuplicate:false})),errors:[]};
     }
-    const provider=header.includes('当前状态')||header.includes('商品')?'wechat':'alipay';
-    const index=names=>names.map(name=>header.indexOf(name)).find(i=>i>=0);
-    const columns={date:index(['交易时间','交易创建时间']),amount:index(['金额(元)','金额']),direction:index(['收/支']),category:index(['交易分类','交易类型']),merchant:index(['交易对方']),product:index(['商品','商品说明','商品名称']),status:index(['当前状态','交易状态']),id:index(['交易单号','交易订单号','交易号']),note:index(['备注'])};
-    if(['date','amount','direction'].some(k=>columns[k]===undefined))throw Error('缺少交易时间、金额或收/支列，请核对导出文件。');
+    const provider=platformOf(header),columns={};
+    for(const [key,names] of Object.entries(columnAliases)){
+      const matches=names.filter(name=>header.includes(name));
+      if(!matches.length)continue;
+      if(matches.some(name=>header.indexOf(name)!==header.lastIndexOf(name))||
+          (['amount','direction','id','refundId','status'].includes(key)&&matches.length>1))throw Error(`存在多个「${matches[0]}」列，请核对表头。`);
+      if(key==='date')columns.dates=matches.map(name=>header.indexOf(name));
+      else columns[key]=header.indexOf(matches[0]);
+    }
     const result={provider,headerIndex,rows:[],errors:[]};
     for(let i=headerIndex+1;i<rows.length;i++){
-      const raw=rows[i],get=key=>String(raw[columns[key]]??'').trim().replace(/^\t/,'');
+      const raw=rows[i];
       if(!raw.some(v=>String(v??'').trim()))continue;
-      if(!/^(?:\d{4}[-/年]|\d{5}(?:\.|$))/.test(get('date'))){if(/^-{2,}|^共\d|^说明|^注[：:]|^导出|^收入|^支出/.test(raw.join('')))continue;result.errors.push({rowNumber:i+1,message:'该行缺少有效交易日期，未导入。'});continue;}
+      if(!raw[columns.amount]&&/^(?:-{2,}|共\s*\d|说明|注[：:]|导出|收入|支出)/.test(raw.join('').trim()))continue;
       try{
-        const date=parseDate(get('date')),amount=L.cents(get('amount').replace(/[¥￥,，\s]/g,'').replace(/元$/,''));
-        const status=get('status'),description=[get('merchant'),get('product'),get('note')].filter(v=>v&&v!=='/'&&v!=='-').join(' · '),direction=get('direction');
-        const neutral=['/','-','不计收支','不计支出','不计收入','其他'].includes(direction);
-        let type=direction==='收入'?'income':'expense',kind=neutral?'transfer':'normal',warning='';
-        const refund=type==='income'&&/退款|退货/.test(`${get('category')} ${status} ${get('product')}`);
-        if(refund)kind='refund';
-        const failed=/关闭|失败|撤销|待支付|未支付|等待|处理中|退款中/.test(status);
-        const success=/成功|已收钱|已到账|已入账|已存入|完成|已支付|已转账|已退款|部分退款/.test(status);
-        if(!['收入','支出'].includes(direction)&&!neutral)warning='收支方向未知，请核对';
-        if(refund)warning='退款到账：请核对金额并关联原支出';
-        else if(/退款|退货/.test(status))warning='原订单含退款状态；仍按原支付金额预览，请核对是否另有退款流水';
-        else if(neutral)warning='不计收支：默认标记内部转账，请确认';
-        else if(!success&&!failed)warning='交易状态未识别，请确认是否已完成';
-        if(failed)warning='交易未完成，默认不导入';
-        const category=inferCategory(`${get('category')} ${description}`,kind==='refund'?'expense':type);
-        let sourceId=get('id').replace(/^'+/,'');
-        if(['/','-','—','无'].includes(sourceId))sourceId='';
-        if(/^\d(?:[\d.]+)?[eE][+-]?\d+$/.test(sourceId)){sourceId='';warning='交易号已变成科学计数，无法可靠去重；请核对或重新导出';}
-        const time=get('date').match(/\d{1,2}:\d{2}(?::\d{2})?/)?.[0]||'';
-        const sourceEvent=refund?`refund:${date}:${time}:${amount}`:'payment';
-        const entry=L.validateEntry({id:L.uid(),date,type,category,amount,note:(description||get('category')||'导入账单').slice(0,100),kind,source:provider,sourceId,sourceEvent});
-        result.rows.push({entry,rowNumber:i+1,status:status||'未知',warning,selected:!failed&&!warning,sourceKey:sourceId?`${provider}:${sourceId}:${kind}`:''});
+        result.rows.push(platformRow(raw,columns,provider,i+1));
       }catch(error){result.errors.push({rowNumber:i+1,message:error.message});}
     }
+    if(result.rows.length>50000)throw Error('一次最多读取 50,000 笔账单。');
     if(!result.rows.length)throw Error(result.errors.length?`未找到有效账单。第 ${result.errors[0].rowNumber} 行：${result.errors[0].message}`:'文件中没有交易记录。');
     return result;
   }
   function importText(text){return importRows(L.parseCSV(text));}
+
+  const dayKey=e=>JSON.stringify([e.date,e.type,e.amount,e.kind||'normal']);
+  // Backups created before timed refund events can have either one or two
+  // colons between the day and amount. Preserve uncertainty about those rows.
+  function refundIdentity(e){
+    if(!e.sourceId)return;
+    const match=e.sourceEvent?.match(/^refund:(\d{4}-\d\d-\d\d):(?:(\d{1,2}:\d\d(?::\d\d)?)?:)?(\d+)(?:\/\d+)?$/);
+    if(match)return {key:JSON.stringify([e.source,e.sourceId,match[1],match[3]]),timed:!!match[2]};
+  }
+  function maybeDuplicate(a,b){
+    if(dayKey(a)!==dayKey(b))return false;
+    if(!a.sourceId||!b.sourceId||a.source!==b.source)return true;
+    if(a.sourceId!==b.sourceId)return false;
+    const left=refundIdentity(a),right=refundIdentity(b);
+    return !left||!right||!left.timed||!right.timed||a.sourceEvent===b.sourceEvent;
+  }
   function markDuplicates(preview,book){
-    const existing=new Map();
-    const dayAmounts=new Set(book.entries.map(e=>JSON.stringify([e.date,e.type,e.amount,e.kind||'normal'])));
-    for(const e of book.entries)if(sourceKey(e))existing.set(sourceKey(e),e);
-    const seen=new Map();
-    for(const row of preview.rows){
-      const e=row.entry,key=sourceKey(e);
-      const duplicate=key&&(existing.get(key)||seen.get(key));
-      if(duplicate){row.selected=false;row.duplicate=true;row.warning=duplicate.amount===e.amount&&duplicate.date===e.date?'同平台交易号已存在，默认跳过':'同平台交易号的金额或日期不一致，请先核对已有账单';}
-      else if(dayAmounts.has(JSON.stringify([e.date,e.type,e.amount,e.kind||'normal']))){row.selected=false;row.warning=[row.warning,'已有同日同额账单，请核对后选择'].filter(Boolean).join('；');}
-      if(key)seen.set(key,e);
+    const byId=new Map(),bySource=new Map(),byDay=new Map(),refunds=new Map();
+    function remember(e){
+      byId.set(e.id,e);
+      const key=sourceKey(e);
+      if(key)bySource.set(key,e);
+      const refund=refundIdentity(e);
+      if(refund)refunds.set(refund.key,refund.timed&&refunds.get(refund.key)!==false);
+      // Different payment IDs from one platform are distinct. Keep at most one
+      // example per platform and one unidentified row, even for large batches.
+      const day=dayKey(e),samples=byDay.get(day)||new Map();
+      samples.set(e.sourceId?e.source:'',e);
+      byDay.set(day,samples);
+    }
+    book.entries.forEach(remember);
+    // Check valid payments before pending or failed versions of the same order,
+    // without changing the order shown in the preview.
+    const priority=row=>Number(!!row.selected)*2+Number(!!row.completed);
+    const nextRefundNumber=new Map();
+    for(const row of [...preview.rows].sort((a,b)=>priority(b)-priority(a))){
+      row.baseWarning=row.warning;
+      if(row.ambiguousRefund&&bySource.has(row.sourceKey)){
+        // With no refund number or clock time the platform ID alone cannot
+        // distinguish two partial refunds. Require explicit confirmation.
+        const original=row.entry.sourceEvent;
+        let sequence=nextRefundNumber.get(row.sourceKey)||2;
+        do{row.entry.sourceEvent=`${original}/${sequence++}`;}while(bySource.has(sourceKey(row.entry)));
+        nextRefundNumber.set(row.sourceKey,sequence);
+        row.sourceKey=sourceKey(row.entry);
+      }
+      const e=row.entry,byNumber=byId.get(e.id),duplicate=byNumber||bySource.get(sourceKey(e));
+      if(duplicate){
+        row.selected=false;row.duplicate=true;
+        if(sourceKey(e)&&sourceKey(e)===sourceKey(duplicate)&&dayKey(e)===dayKey(duplicate))row.duplicateOf=duplicate.id;
+        const reason=byNumber?'相同账单编号':'同平台交易号';
+        row.warning=duplicate.amount===e.amount&&duplicate.date===e.date?
+          `${reason}已存在，默认跳过`:`${reason}的金额或日期不一致，请核对已有账单`;
+        continue;
+      }
+      const samples=byDay.get(dayKey(e)),refund=refundIdentity(e);
+      const uncertain=refund&&refunds.has(refund.key)&&(!refund.timed||!refunds.get(refund.key));
+      if(uncertain||samples&&Array.from(samples.values()).some(other=>maybeDuplicate(e,other))){
+        row.selected=false;row.suspectedDuplicate=true;
+        const warning=uncertain?'同一订单有同日同额退款，但缺少精确时间，请核对':'已有同日同额账单，请核对后选择';
+        row.warning=[row.warning,warning].filter(Boolean).join('；');
+      }
+      remember(e);
     }
     return preview;
   }
   function mergeBackup(current,incoming){
     current=L.validateBook(current);incoming=L.validateBook(incoming);
-    const signature=e=>JSON.stringify([e.date,e.type,e.category,e.amount,e.note,e.kind||'']);
-    const ids=new Map(current.entries.map(e=>[e.id,e])),sources=new Map(current.entries.filter(e=>sourceKey(e)).map(e=>[sourceKey(e),e])),available=new Map(),used=new Set(),remap=new Map(),additions=[];
-    for(const e of current.entries){const key=signature(e);available.set(key,[...(available.get(key)||[]),e]);}
+    const ids=new Map(current.entries.map(e=>[e.id,e]));
+    const sources=new Map(current.entries.filter(e=>sourceKey(e)).map(e=>[sourceKey(e),e]));
+    const used=new Set(),remap=new Map(),available=new Map();
+    // Reserve exact IDs and source events before matching unsourced entries.
     for(const e of incoming.entries){
-      let match=ids.get(e.id)||sources.get(sourceKey(e));
-      if(!match)match=(available.get(signature(e))||[]).find(x=>!used.has(x.id));
-      if(match){remap.set(e.id,match.id);used.add(match.id);}else additions.push({...e});
+      const key=sourceKey(e),byId=ids.get(e.id),bySource=sources.get(key),match=byId||bySource;
+      if(!match)continue;
+      if(used.has(match.id)||(byId&&bySource&&byId!==bySource)||(key&&sourceKey(match)&&key!==sourceKey(match))){
+        throw Error('备份中的账单编号与平台交易号冲突，请先核对。');
+      }
+      remap.set(e.id,match.id);
+      used.add(match.id);
     }
+    function signature(e,relatedId){
+      return JSON.stringify([e.date,e.type,ids.get(relatedId)?.category||e.category,e.amount,e.note,
+        e.kind||'',relatedId||'',!!e.pendingReimbursement,e.templateId||'',e.templateMonth||'']);
+    }
+    for(const e of current.entries){
+      if(used.has(e.id)||sourceKey(e))continue;
+      const key=signature(e,e.relatedId),candidates=available.get(key)||[];
+      candidates.push(e.id);
+      available.set(key,candidates);
+    }
+    // Match originals first, so a refund can only match a refund of that same purchase.
+    for(const linked of [false,true]){
+      for(const e of incoming.entries){
+        if(!!e.relatedId!==linked||remap.has(e.id)||sourceKey(e))continue;
+        const target=remap.get(e.relatedId)||e.relatedId;
+        const match=available.get(signature(e,target))?.pop();
+        if(match)remap.set(e.id,match);
+      }
+    }
+    const additions=incoming.entries.filter(e=>!remap.has(e.id)).map(e=>({...e}));
     for(const e of additions)if(e.relatedId)e.relatedId=remap.get(e.relatedId)||e.relatedId;
     const categoryBudgets={...incoming.categoryBudgets};for(const [month,values]of Object.entries(current.categoryBudgets))categoryBudgets[month]={...categoryBudgets[month],...values};
     const recurring=[...current.recurring,...incoming.recurring.filter(t=>!current.recurring.some(old=>old.id===t.id))];
     const next=L.validateBook({...current,entries:[...current.entries,...additions],budgets:{...incoming.budgets,...current.budgets},categoryBudgets,recurring,ignoredDuplicates:[...new Set([...current.ignoredDuplicates,...incoming.ignoredDuplicates])]});
     return {next,added:additions.length,skipped:incoming.entries.length-additions.length};
   }
-  root.MoonFeatures={kindNames,sourceKey,inferCategory,remaining,pendingClaims,occurrences,templateDate,templateEntry,fingerprint,duplicateKey,duplicatePairs,yearSummary,budgetRows,importRows,importText,markDuplicates,mergeBackup};
+  root.MoonFeatures={kindNames,sourceKey,inferCategory,remaining,pendingClaims,occurrences,templateDate,templateEntry,fingerprint,duplicateKey,duplicatePairs,yearSummary,budgetRows,importRows,importText,markDuplicates,maybeDuplicate,mergeBackup};
   if(typeof module!=='undefined')module.exports=root.MoonFeatures;
 })(globalThis);

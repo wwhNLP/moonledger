@@ -1,0 +1,258 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const L = require('../dist/ledger.js');
+const F = require('../dist/features-core.js');
+
+const wechat = ['交易时间','交易类型','交易对方','商品','收/支','金额(元)','支付方式','当前状态','交易单号','商户单号','备注'];
+const alipay = ['交易时间','交易分类','交易对方','对方账号','商品说明','收/支','金额','收/付款方式','交易状态','交易订单号','商家订单号','备注'];
+function transaction(changes={}) {
+  return ['2026-06-13 18:05:06','商户消费','春山餐厅','晚餐','支出','¥12.40','零钱','支付成功','000123','shop','/']
+    .map((value,i)=>changes[wechat[i]]??value);
+}
+const parse=(...rows)=>F.importRows([wechat,...rows]);
+const check=(preview,entries=[])=>F.markDuplicates(preview,{entries});
+
+test('scan reordered full-width columns, preamble, grouped cents and IDs without numeric coercion',()=>{
+  const id='000123456789012345678901234567890123';
+  const preview=F.importText('\uFEFF微信支付账单明细\r\n---\r\n交易单号,收 ／ 支,商品描述,金额（元）,交易日期,交易对方,当前状态\r\n'+
+    `'${id}\t,支出,"外卖,午餐","￥ 1,234.56",2024年2月29日 9:05,测试商户,支付成功\r\n`);
+  const [row]=preview.rows;
+  assert.equal(preview.provider,'wechat');
+  assert.equal(row.entry.date,'2024-02-29');
+  assert.equal(row.rowNumber,4);
+  assert.equal(row.entry.sourceId,id);
+  assert.equal(row.entry.amount,123456);
+  assert.equal(row.entry.note,'测试商户 · 外卖,午餐');
+  assert.equal(row.selected,true);
+  assert.equal(row.merchant,'测试商户');
+  assert.match(row.categoryReason,/商品/);
+  assert.equal(row.entry.merchant,undefined);
+});
+
+test('legacy Alipay chooses payment over creation date, warns about refunds and avoids merchant order IDs',()=>{
+  const preview=F.importText('交易号,商家订单号,交易创建时间,付款时间 ,最近修改时间,交易来源地,类型,交易对方,商品名称 ,金额（元）,收/支,交易状态 ,服务费（元）,成功退款（元）,备注,资金状态,\n'+
+    '00123\t,order,2024/1/31 23:59,2024/2/1 0:01,,,,美团,酒店,100.02,支出,交易成功,0,19.20,,,\n'+
+    '/,order,2024/2/3 11:05,, ,,,美团,打车,3.01,支出,交易成功,0,0.00,,,');
+  assert.equal(preview.provider,'alipay');
+  const [purchase,ride]=preview.rows;
+  assert.equal(purchase.entry.date,'2024-02-01');
+  assert.equal(purchase.entry.sourceId,'00123');
+  assert.equal(purchase.entry.amount,10002);
+  assert.equal(purchase.entry.category,'休闲娱乐');
+  assert.match(purchase.warning,/退款/);
+  assert.equal(purchase.selected,false);
+  assert.equal(ride.entry.sourceId,'');
+  assert.equal(ride.entry.category,'交通出行');
+  assert.equal(ride.selected,true);
+});
+
+test('classify from platform category, flag conflicting or inconclusive evidence and avoid generic marketplace guesses',()=>{
+  const preview=F.importRows([alipay,...[
+    ['教育培训','天猫','会员'],['交通出行','春山餐厅','早餐'],['其他','美团','商户订单'],
+    ['其他','美团','药店买药'],['其他','京东','会员'],['工资','某公司','代发工资']
+  ].map(([label,merchant,product],i)=>['2026-06-13',label,merchant,'/',product,i===5?'收入':'支出','8.80','卡','交易成功',String(i)])]);
+  const rows=preview.rows;
+  assert.deepEqual(rows.map(r=>r.entry.category),['学习成长','交通出行','其他支出','医疗健康','购物消费','工资薪酬']);
+  assert.deepEqual(rows.map(r=>r.lowConfidence),[false,true,true,false,true,false]);
+  assert.deepEqual(rows.map(r=>r.selected),[true,false,false,true,false,true]);
+  assert.match(rows[0].categoryReason,/平台分类.*教育培训/);
+  assert.match(rows[1].categoryReason,/早餐/);
+  assert.equal(rows[2].warning,'');
+});
+
+test('refund, reimbursement, internal movement and real transfers are accounted for separately',()=>{
+  const preview=F.importRows([alipay,
+    ['2026-06-01','服饰装扮','商家','/','衬衫','支出','50','卡','已全额退款','1'],
+    ['2026-06-02 1:05','退款','商家','/','退款','不计收支','20','卡','退款成功','1'],
+    ['2026-06-03','转账红包','公司','/','出差报销','收入','8','卡','交易成功','2'],
+    ['2026-06-04','信用借还','银行','/','信用卡还款','支出','1000','余额','还款成功','3'],
+    ['2026-06-05','转账红包','房东','/','房租','支出','1000','余额','交易成功','4'],
+    ['2026-06-06','投资理财','平台','/','余额宝收益','收入','0.02','余额','交易成功','5']
+  ]);
+  const rows=check(preview).rows;
+  assert.deepEqual(rows.map(r=>r.entry.kind||'normal'),['normal','refund','reimbursement','transfer','normal','normal']);
+  assert.deepEqual(rows.map(r=>r.selected),[false,false,false,false,true,true]);
+  assert.equal(rows[1].entry.type,'income');
+  assert.equal(rows[5].entry.category,'投资收益');
+  assert.equal(rows[4].entry.category,'居家生活');
+  assert.equal(rows[0].entry.sourceEvent,'payment');
+  assert.equal(rows[1].entry.sourceEvent,'refund:2026-06-02:01:05:00:2000');
+  assert.equal(rows[1].duplicate,undefined);
+  const selected=rows.filter(r=>r.selected&&!r.duplicate).map(row=>L.validateEntry(row.entry));
+  const confirmed=L.validateBook({entries:selected});
+  assert.deepEqual(confirmed.entries.map(e=>e.sourceId),['4','5']);
+  const june=L.summarize(confirmed,'2026-06');
+  assert.deepEqual([june.expense,june.income],[100000,2]);
+  const book=L.validateBook({entries:rows.map(r=>r.entry)});
+  assert.deepEqual([L.summarize(book,'2026-06').expense,L.summarize(book,'2026-06').income],[102200,2]);
+});
+
+test('bad and unknown status, pending payments, damaged IDs and invalid directions are never selected by default',()=>{
+  const statuses=['支付未成功','等待付款','已退还','交易取消','待处理','未知','用户已支付，等待收款','处理中','付款失败','交易关闭'];
+  const {rows}=parse(...statuses.map(当前状态=>transaction({当前状态})),transaction({'收/支':'??'}),
+    transaction({交易单号:'1.234E+19'}),transaction({交易单号:1e18}));
+  assert.equal(rows.length,statuses.length+3);
+  assert.ok(rows.every(r=>!r.selected&&r.warning));
+  for(const row of rows.slice(-2)){
+    assert.equal(row.entry.sourceId,'');
+    assert.match(row.warning,/精度/);
+  }
+});
+
+test('invalid dates and amounts stay visible as row errors, including malformed thousands grouping',()=>{
+  const preview=parse(transaction({交易时间:'2024-02-29T12:15:33.000'}),
+    ...['2024-02-30','2024/1/1xyz','2024-1-311','2024-01-01 29:20'].map(交易时间=>transaction({交易时间})),
+    ...['0','1,2','2.003','-9','1 2','1￥1'].map(amount=>transaction({'金额(元)':amount})));
+  assert.equal(preview.rows.length,1);
+  assert.deepEqual(preview.errors.map(e=>e.rowNumber),[3,4,5,6,7,8,9,10,11,12]);
+  assert.throws(()=>F.importRows([['汇总'],['本月消费','200']]),{code:'NO_HEADER'});
+  assert.throws(()=>F.importRows([[...wechat,'金额'],transaction()]),/多个/);
+  assert.throws(()=>parse(transaction({交易时间:'2023-02-29'})),/第 2 行/);
+});
+
+test('distinguish known payment IDs, flag cross-platform or unidentified transactions, block same event twice',()=>{
+  const existing=parse(transaction()).rows[0].entry;
+  const preview=parse(transaction(),transaction({交易单号:'002'}),transaction({交易单号:'002'}),
+    transaction({交易单号:'/'}),transaction({交易单号:'-'}));
+  const {rows}=check(preview,[existing]);
+  assert.deepEqual(rows.map(r=>!!r.duplicate),[true,false,true,false,false]);
+  assert.deepEqual(rows.map(r=>r.suspectedDuplicate),[false,false,false,true,true]);
+  assert.deepEqual(rows.map(r=>r.selected),[false,true,false,false,false]);
+  assert.equal(rows[0].duplicateOf,existing.id);
+  assert.equal(rows[2].duplicateOf,rows[1].entry.id);
+  assert.equal(rows[3].baseWarning,'');
+  const otherPlatform=check(parse(transaction()),[{...existing,source:'alipay'}]).rows[0];
+  assert.equal(otherPlatform.suspectedDuplicate,true);
+  assert.equal(otherPlatform.selected,false);
+  assert.equal(F.maybeDuplicate(otherPlatform.entry,rows[1].entry),false);
+});
+
+test('prevent duplicate local IDs in extended MoonLedger CSVs, including duplicate IDs within one file',()=>{
+  const entry={...parse(transaction()).rows[0].entry,sourceId:''};
+  const csv=L.exportCSV([entry,entry]);
+  const preview=check(F.importText(csv));
+  assert.equal(preview.rows[0].selected,true);
+  assert.equal(preview.rows[1].duplicate,true);
+  assert.match(preview.rows[1].warning,/账单编号/);
+  assert.ok(check(F.importText(csv),[entry]).rows.every(r=>r.duplicate&&!r.selected));
+});
+
+test('completed events win against failed or pending rows regardless of input order',()=>{
+  const failed=transaction({当前状态:'交易失败'}),paid=transaction({当前状态:'交易成功'});
+  for(const rows of [[failed,paid],[paid,failed]]){
+    const preview=check(parse(...rows));
+    assert.equal(preview.rows.find(r=>r.status==='交易失败').duplicate,true);
+    assert.equal(preview.rows.find(r=>r.status==='交易成功').selected,true);
+  }
+  const noIds=check(parse(transaction({交易单号:'/',当前状态:'待支付'}),transaction({交易单号:'/'})));
+  assert.equal(noIds.rows[1].selected,true);
+});
+
+test('serial timestamps distinguish two partial refunds but match text dates, while legacy time precision needs review',()=>{
+  const refund=交易时间=>transaction({交易时间,交易类型:'退款','收/支':'收入',当前状态:'退款成功'});
+  const preview=check(parse(refund('45292.5'),refund('45292.75'),refund('2024-1-1 12:00')));
+  const [first,second,repeat]=preview.rows;
+  assert.equal(first.entry.sourceEvent,'refund:2024-01-01:12:00:00:1240');
+  assert.equal(second.entry.sourceEvent,'refund:2024-01-01:18:00:00:1240');
+  assert.equal(second.suspectedDuplicate,false);
+  assert.equal(repeat.duplicate,true);
+  const legacy=L.validateEntry({...first.entry,sourceEvent:undefined});
+  const matched=check(parse(refund('45292.5')),[legacy]).rows[0];
+  assert.equal(matched.suspectedDuplicate,true);
+  assert.match(matched.warning,/时间/);
+  assert.equal(matched.selected,false);
+});
+
+const book=(...entries)=>({entries});
+const payment=(id,sourceId='')=>({id,date:'2026-11-03',type:'expense',amount:5000,category:'购物消费',note:'文具',
+  ...(sourceId?{source:'wechat',sourceId}:{})});
+const refund=(id,relatedId)=>({...payment(id),amount:1000,type:'income',kind:'refund',relatedId,note:'退回'});
+
+test('backup merge reserves IDs first, regardless of incoming order or identical notes',()=>{
+  const current=book(payment('A'));
+  for(const incoming of [book(payment('A'),payment('B')),book(payment('B'),payment('A'))]){
+    const merged=F.mergeBackup(current,incoming);
+    assert.deepEqual(merged.next.entries.map(e=>e.id),['A','B']);
+    assert.equal(merged.skipped,1);
+  }
+});
+
+test('backup merge retains distinct provider IDs and links a refund to its actual original',()=>{
+  const current=book(payment('A','first'));
+  const incoming=book(refund('R','B'),payment('B','second'),payment('new-A','first'));
+  const merged=F.mergeBackup(current,incoming);
+  assert.equal(merged.added,2);
+  assert.equal(merged.next.entries.find(e=>e.id==='R').relatedId,'B');
+  assert.equal(F.remaining(merged.next,'A'),5000);
+  assert.equal(F.remaining(merged.next,'B'),4000);
+  assert.throws(()=>F.mergeBackup(current,book(payment('A','second'))),/冲突/);
+});
+
+test('backup merge compares refund signatures only after mapping their original expense IDs',()=>{
+  const current=book(payment('A','first'),payment('B','second'),refund('R1','A'));
+  const incoming=book(refund('R2','Y'),refund('R3','X'),payment('X','first'),payment('Y','second'));
+  const merged=F.mergeBackup(current,incoming);
+  assert.equal(merged.added,1);
+  assert.equal(merged.next.entries.find(e=>e.id==='R2').relatedId,'B');
+  assert.equal(merged.next.entries.some(e=>e.id==='R3'),false);
+  assert.equal(F.remaining(merged.next,'A'),4000);
+  assert.equal(F.remaining(merged.next,'B'),4000);
+});
+
+test('actual payment timestamp and explicit provider outrank generic header hints',()=>{
+  const table=[
+    ['交易创建时间','支付时间','商品','当前状态','收/支','金额','支付宝交易号'],
+    ['2024-01-31','2024-02-01','新能源汽车充电费','支付成功','支出','21.00','A'],
+    ['2024-01-31','','电费','支付成功','支出','22.00','B'],
+    ['45688.999999','','电费','支付成功','支出','22.00','C']
+  ];
+  const preview=F.importRows(table);
+  assert.equal(preview.provider,'alipay');
+  assert.deepEqual(preview.rows.map(r=>r.entry.date),['2024-02-01','2024-01-31','2025-01-31']);
+  assert.deepEqual(preview.rows.map(r=>r.entry.category),['交通出行','居家生活','居家生活']);
+  assert.ok(preview.rows.every(r=>r.selected));
+});
+
+test('a refunded receipt stays a receipt, and date-only equal partial refunds require confirmation',()=>{
+  const receipt=transaction({交易类型:'收款','收/支':'收入',当前状态:'已全额退款'});
+  const partial=transaction({交易时间:'2026-06-13',交易类型:'退款','收/支':'收入',当前状态:'退款成功'});
+  const rows=check(parse(receipt,partial,partial)).rows;
+  assert.equal(rows[0].entry.type,'income');
+  assert.equal(rows[0].entry.kind,undefined);
+  assert.match(rows[0].warning,/退款/);
+  assert.ok(rows.every(r=>!r.selected));
+  assert.ok(!rows[2].duplicate&&rows[2].suspectedDuplicate);
+  const accepted=L.validateBook({entries:rows.slice(1).map(r=>r.entry)});
+  assert.equal(L.summarize(accepted,'2026-06').expense,-2480);
+  const again=check(parse(partial),accepted.entries).rows[0];
+  assert.ok(!again.selected&&again.suspectedDuplicate);
+  const withIds=check(F.importRows([[...wechat,'退款单号'],[...partial,'ref1'],[...partial,'ref2'],[...partial,'ref1']]));
+  assert.deepEqual(withIds.rows.map(r=>r.entry.sourceId),['ref1','ref2','ref1']);
+  assert.deepEqual(withIds.rows.map(r=>!!r.duplicate),[false,false,true]);
+});
+
+test('cross-month refund offsets the receipt month only and cannot be counted again',()=>{
+  const purchase=transaction({交易时间:'2026-05-31 23:59','金额(元)':'100.00'});
+  const partial=transaction({交易时间:'2026-06-01 12:30',交易类型:'退款','收/支':'不计收支',当前状态:'退款成功'});
+  const [paid,recovered]=check(parse(purchase,partial)).rows;
+  recovered.entry.relatedId=paid.entry.id;
+  const confirmed=L.validateBook({entries:[paid.entry,recovered.entry]});
+  const may=L.summarize(confirmed,'2026-05'),june=L.summarize(confirmed,'2026-06');
+  assert.deepEqual([may.expense,may.income,june.expense,june.income],[10000,0,-1240,0]);
+  const again=check(parse(partial),confirmed.entries).rows[0];
+  assert.ok(again.duplicate&&!again.selected);
+  assert.throws(()=>L.validateBook({entries:[...confirmed.entries,again.entry]}),/同一平台交易/);
+});
+
+test('multi-file preview flags same-day amount matches across platforms in both orders before saving',()=>{
+  for(const wechatFirst of [true,false]){
+    const wx=parse(transaction()).rows[0];
+    const ali=F.importRows([alipay,['2026-06-13','餐饮美食','春山餐厅','/','晚餐','支出','12.40','卡','交易成功','000123']]).rows[0];
+    const rows=check({rows:wechatFirst?[wx,ali]:[ali,wx]}).rows;
+    assert.deepEqual(rows.map(r=>r.suspectedDuplicate),[false,true]);
+    assert.deepEqual(rows.map(r=>r.selected),[true,false]);
+    assert.ok(rows.every(r=>!r.duplicate));
+  }
+});
