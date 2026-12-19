@@ -1,6 +1,7 @@
 // Read only the XLSX parts needed for a statement. No network calls or workbook code.
 (function (root) {
   'use strict';
+  const features = root.MoonFeatures || require('./features-core.js');
   const MB = 1024 * 1024;
   const damaged = '表格内容损坏或结构不完整，请重新导出 XLSX。';
   const tooLarge = '表格解压后过大，请缩小导出时间范围。';
@@ -151,7 +152,9 @@
     const formats = new Map();
     for (const fmt of children(first(styles, 'numFmts'), 'numFmt')) {
       const code = fmt.getAttribute('formatCode') || '';
-      formats.set(Number(fmt.getAttribute('numFmtId')), code.replace(/"[^"]*"|\[[^\]]*\]|\\./g, ''));
+      const visible = code.replace(/"[^"]*"|\[[^\]]*\]|\\./g, token =>
+        /^\[(?:h{1,2}|m{1,2}|s{1,2})\]$/i.test(token) ? 'h' : '');
+      formats.set(Number(fmt.getAttribute('numFmtId')), visible);
     }
     const dates = new Map();
     let index = 0;
@@ -176,7 +179,7 @@
       throw Error('表格日期无效，请核对日期格式。');
     }
     const start = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, day < 60 ? 31 : 30);
-    const time = Math.min(86399999, Math.round((n - day) * 86400000));
+    const time = Math.min(86399, Math.round((n - day) * 86400)) * 1000;
     return new Date(start + day * 86400000 + time).toISOString().slice(0, 19).replace('T', ' ');
   }
 
@@ -210,7 +213,7 @@
       }
       // Some writers serialize 8.03 as 8.029999999999999. Only shorten
       // numeric amounts when the two-decimal spelling is the exact same double.
-      if (isAmount && /^(?:0|[1-9]\d{0,8})\.\d{3,}$/.test(raw)) {
+      if (isAmount && /^(?:0|[1-9]\d*)(?:\.\d{3,}|(?:\.\d+)?[Ee][+-]?\d+)$/.test(raw)) {
         const amount = Number(raw);
         const fixed = amount.toFixed(2);
         if (amount > 0 && amount <= 999999999.99 && Number(fixed) === amount) return fixed;
@@ -249,11 +252,7 @@
       }
       // Ignore introductory lines and summary tables that also mention 金额.
       if (!context.amountColumn && values.some(v => v.includes('额'))) {
-        const header = values.map(v => v.normalize('NFKC').replace(/\s/g, ''));
-        if (header.some(v => /(?:日期|时间)$/.test(v)) &&
-            header.some(v => /^(?:收\/?支|收支类型|收支方向|收入\/支出|类型)$/.test(v))) {
-          context.amountColumn = header.findIndex(v => /^(?:交易)?金额(?:\((?:元|人民币)\))?$/.test(v)) + 1;
-        }
+        context.amountColumn = features.amountColumn(values);
       }
       rows.push(values);
     }

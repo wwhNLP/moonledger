@@ -124,6 +124,30 @@ test('numeric payment cells can round-trip to cents without changing IDs, text o
   assert.equal(sheet.rows[6][1], '1000000000.000');
 });
 
+test('only numeric amounts under the transaction header accept cent-exact exponents', async () => {
+  const texts = items => items.map(v => '<c t="str"><v>' + v + '</v></c>').join('');
+  const charge = cell => '<row>' + texts(['2025-01-31','支出','早餐']) + cell + '</row>';
+  const [sheet] = await read(workbook({
+    sheet_xml: '<row>' + texts(['统计日期','类型','金额']) + '</row>' +
+      '<row>' + texts(['交易时间','收/支','商品','金额(元)']) + '</row>' +
+      charge('<c><v>1.25E2</v></c>') + charge('<c><v>8.030</v></c>') +
+      charge('<c><v>1.234E-1</v></c>') + charge(texts(['1.25E2'])) + charge('<c><v>1E30</v></c>')
+  }));
+  const result = importRows(sheet.rows);
+  assert.deepEqual(result.rows.map(row => row.entry.amount), [12500,803]);
+  assert.deepEqual(result.errors.map(row => row.rowNumber), [5,6,7]);
+});
+
+test('elapsed time formats cannot become calendar dates', async () => {
+  for(const format of ['[h]:mm','[mm]','[ss]']){
+    await assert.rejects(read(workbook({
+      styles:'<numFmts><numFmt numFmtId="171" formatCode="' + format +
+        '"/></numFmts><cellXfs><xf numFmtId="171"/></cellXfs>',
+      sheet_xml:'<row><c><v>45000</v></c></row>'
+    })), /仅显示时间/);
+  }
+});
+
 test('date serials honor each epoch, fractional last days and time-only formats', async () => {
   const date = (serial, date1904 = false, format = 14) => read(workbook({
     date1904, styles:'<cellXfs><xf numFmtId="' + format + '"/></cellXfs>',
@@ -134,6 +158,7 @@ test('date serials honor each epoch, fractional last days and time-only formats'
   assert.equal((await date(45688))[0].rows[0][0], '2025-01-31');
   assert.equal((await date(45688, false, 22))[0].rows[0][0], '2025-01-31 00:00:00');
   assert.equal((await date(45688.999999999))[0].rows[0][0], '2025-01-31 23:59:59');
+  assert.equal((await date(45688.49999999))[0].rows[0][0], '2025-01-31 12:00:00');
   await assert.rejects(date(2957004, true), /日期无效/);
   await assert.rejects(date(60), /日期无效/);
   for (const id of [18,55,56]) await assert.rejects(date(0.5, true, id), /仅显示时间/);
