@@ -1,7 +1,7 @@
 (function () {
   'use strict';
   const P = window.MoonPrivacy;
-  const ai = { status: null, tab: 'review', prepared: null, response: null, error: '', busy: false, controller: null, cache: new Map(), question: '', mode: state.mode, drafts: [], smartMode: null, saving: false, smartBusy: false };
+  const ai = { status: null, tab: 'review', prepared: null, response: null, error: '', busy: false, controller: null, cache: new Map(), question: '', mode: state.mode, drafts: [], draftSource: '', smartMode: null, saving: false, smartBusy: false };
   const shortcuts = ['平均每天的伙食支出是多少？', '最近三个月餐饮月均花多少？', '本月咖啡花了多少钱？', '本月超过100元的支出有多少？'];
   const assistant = document.createElement('dialog');
   assistant.id = 'ai-dialog'; assistant.className = 'ai-drawer'; assistant.setAttribute('aria-labelledby', 'ai-title');
@@ -20,6 +20,10 @@
     try {
       const response = await fetch('/api/status', { cache: 'no-store' });
       const data = await response.json();
+      if (typeof data?.csrfToken !== 'string' || !data.csrfToken.trim() ||
+          (response.ok ? typeof data.configured !== 'boolean' : typeof data.error !== 'string')) {
+        throw Error('未检测到月见本地服务。');
+      }
       ai.status = { ...data, available: true };
       if (!response.ok) ai.status.error = data.error;
     } catch (error) { ai.status = { configured: false, available: false, model: 'deepseek-flash' }; }
@@ -27,7 +31,6 @@
       button.hidden = !ai.status.available;
     });
     document.body.classList.toggle('has-ai-server', ai.status.available);
-    mountCard();
     return ai.status;
   }
   function configuredNote() {
@@ -36,16 +39,7 @@
     return '';
   }
   function cacheKey(prepared) { return JSON.stringify([state.mode, prepared.months, ai.status?.model, prepared.payload]); }
-  function mountCard() {
-    if (!ai.status?.available) return;
-    const card = document.querySelector('.insight-card');
-    if (!card) return;
-    const cached = ai.cache.size ? ai.cache.get(cacheKey(P.packet(book(), state.month))) : null;
-    card.classList.add('ai-review-card');
-    card.innerHTML = `<div class="ai-review-icon">${icon('sparkles')}</div><div><div class="ai-card-topline"><h3>本月 AI 复盘</h3><span class="ai-small-badge">脱敏分析</span></div><p>${cached ? esc(cached.result.summary.slice(0, 72)) + (cached.result.summary.length > 72 ? '…' : '') : '看见收支变化，找到值得留意的消费。'}</p><button class="text-button" data-ai-action="review">${cached ? '查看复盘' : '生成月度复盘'} ${icon('arrowRight')}</button></div>`;
-  }
   function onLedgerRender() {
-    mountCard();
     if (ai.mode !== state.mode) { ai.prepared = null; ai.response = null; ai.question = ''; ai.mode = state.mode; }
   }
   document.addEventListener('ledger:render', onLedgerRender);
@@ -63,7 +57,11 @@
   }
   function sourceRows(prepared) {
     const rows = [...prepared.sourceRows].sort((a, b) => b.date.localeCompare(a.date));
-    return `<details class="ai-source-rows"><summary>本地依据 · ${rows.length} 笔账单（不会发送）</summary><p>下列明细只在此设备显示；最多展示最近 50 笔。</p>${rows.slice(0, 50).map(e => `<div><span><strong>${esc(e.note || e.category)}</strong><small>${e.date} · ${e.category}</small></span><b>${e.type === 'income' ? '+' : '−'}${fmt(e.amount)}</b></div>`).join('')}</details>`;
+    const recovery = {refund:' · 退款冲减', reimbursement:' · 报销冲减'};
+    const items = rows.slice(0, 50).map(e => `<div><span><strong>${esc(e.note || e.category)}</strong>
+      <small>${e.date} · ${esc(e.category)}${recovery[e.kind] || ''}</small></span>
+      <b>${e.type === 'income' ? '+' : '−'}${fmt(e.amount)}</b></div>`);
+    return `<details class="ai-source-rows"><summary>本地依据 · ${rows.length} 笔账单（不会发送）</summary><p>下列明细只在此设备显示；最多展示最近 50 笔。</p>${items.join('')}</details>`;
   }
   function queryEditor(prepared) {
     const q = prepared.query;
@@ -120,7 +118,6 @@
       if (!response.result || typeof response.result.summary !== 'string' || !Array.isArray(response.result.insights) || !Array.isArray(response.result.suggestions) || response.result.insights.some(i => !prepared.labels[i.factId])) throw Error('AI 返回格式不正确，请重试。');
       ai.response = response; ai.cache.set(key, response);
       if (ai.cache.size > 20) ai.cache.delete(ai.cache.keys().next().value);
-      mountCard();
     } catch (error) {
       if (assistant.open && ai.controller === controller && ai.prepared === prepared) ai.error = error.name === 'AbortError' ? '请求已取消或超时。输入仍保留，可重试。' : error.message;
     } finally {
@@ -146,7 +143,7 @@
   function openSmart() {
     if (ai.saving) return;
     if ($('#entry-dialog').open) $('#entry-dialog').close();
-    ai.drafts = []; ai.smartMode = state.mode; ai.saving = false;
+    ai.drafts = []; ai.draftSource = ''; ai.smartMode = state.mode; ai.saving = false;
     $('#smart-raw').value = ''; $('#smart-preview').innerHTML = ''; $('#smart-error').textContent = '';
     smart.showModal(); $('#smart-raw').focus();
   }
@@ -165,56 +162,92 @@
   function draftCategories(e) {
     return L.categories[draftChoice(e)==='income'?'income':'expense'];
   }
+  function draftCategoryOptions(draft) {
+    const allowed = draftCategories(draft);
+    const selected = allowed.includes(draft.category) ? draft.category : allowed.at(-1);
+    return allowed.map(c => `<option ${c === selected ? 'selected' : ''}>${c}</option>`).join('');
+  }
+  function draftsStale() {
+    return ai.drafts.length && $('#smart-raw').value.trim() !== ai.draftSource;
+  }
+  function eligibleDrafts() {
+    return ai.drafts.filter(d => ['expense', 'income'].includes(draftChoice(d)));
+  }
+  function classificationPreview() {
+    const candidates = eligibleDrafts();
+    return `<div id="smart-payload">${candidates.length ? privacyPreview(P.categoryPacket(candidates)) : ''}</div>`;
+  }
   function draftHTML() {
-    $('#smart-preview').innerHTML = !ai.drafts.length ? '' : `<div class="smart-preview-heading"><strong>待确认 · ${ai.drafts.length} 笔</strong><span>${ai.smartMode === 'demo' ? '将记入示例账本' : '将记入我的账本'}</span></div>${ai.drafts.some(e => e.needsReview) ? '<p class="smart-review-note">请核对账单性质和分类。退款与报销冲减支出，如需关联原单，请在保存后编辑。</p>' : ''}<form id="smart-save-form"><fieldset id="smart-fields" ${ai.smartBusy || ai.saving ? 'disabled' : ''}>${ai.drafts.map((e, i) => `<article class="smart-draft" data-draft-index="${i}"><div class="smart-draft-number"><strong>${String(i + 1).padStart(2, '0')}</strong><button class="icon-button" type="button" data-ai-remove="${i}" aria-label="移除第 ${i + 1} 笔草稿">${icon('x')}</button></div><div class="smart-draft-grid"><label class="field">账单性质<select required data-draft-field="choice" aria-label="第 ${i + 1} 笔类型">${typeOptions(e)}</select></label><label class="field">分类<select data-draft-field="category" aria-label="第 ${i + 1} 笔分类">${draftCategories(e).map(c => `<option ${c === e.category ? 'selected' : ''}>${c}</option>`).join('')}</select></label><label class="field">金额（元）<input data-draft-field="amount" aria-label="第 ${i + 1} 笔金额" type="number" min="0.01" max="999999999.99" step="0.01" value="${(e.amount / 100).toFixed(2)}" required></label><label class="field">日期<input data-draft-field="date" aria-label="第 ${i + 1} 笔日期" type="date" value="${e.date}" required min="1900-01-01" max="2100-12-31"></label><label class="field smart-note">备注 · 仅在本机<input data-draft-field="note" aria-label="第 ${i + 1} 笔备注" value="${esc(e.note)}" maxlength="100"></label></div></article>`).join('')}${privacyPreview(P.categoryPacket(ai.drafts))}<div class="smart-confirm-bar"><button class="button secondary" type="button" data-ai-action="classify">${icon('sparkles')}${ai.smartBusy ? '正在整理…' : 'AI 辅助分类'}</button><button class="button primary" type="submit" ${ai.saving ? 'disabled' : ''}>确认记入 ${ai.drafts.length} 笔</button></div></fieldset></form><p class="ai-footnote">未配置 AI 也可以直接核对后入账。AI 只辅助分类，不改动本地金额和日期。</p>`;
+    $('#smart-preview').innerHTML = !ai.drafts.length ? '' : `<div class="smart-preview-heading"><strong>待确认 · ${ai.drafts.length} 笔</strong><span>${ai.smartMode === 'demo' ? '将记入示例账本' : '将记入我的账本'}</span></div>${ai.drafts.some(e => e.needsReview) ? '<p class="smart-review-note">请核对账单性质和分类。退款与报销冲减支出，如需关联原单，请在保存后编辑。</p>' : ''}<form id="smart-save-form"><fieldset id="smart-fields" ${ai.smartBusy || ai.saving || draftsStale() ? 'disabled' : ''}>${ai.drafts.map((e, i) => `<article class="smart-draft" data-draft-index="${i}"><div class="smart-draft-number"><strong>${String(i + 1).padStart(2, '0')}</strong><button class="icon-button" type="button" data-ai-remove="${i}" aria-label="移除第 ${i + 1} 笔草稿">${icon('x')}</button></div><div class="smart-draft-grid"><label class="field">账单性质<select required data-draft-field="choice" aria-label="第 ${i + 1} 笔类型">${typeOptions(e)}</select></label><label class="field">分类<select data-draft-field="category" aria-label="第 ${i + 1} 笔分类">${draftCategoryOptions(e)}</select></label><label class="field">金额（元）<input data-draft-field="amount" aria-label="第 ${i + 1} 笔金额" type="number" min="0.01" max="999999999.99" step="0.01" value="${esc(e.amountText ?? (e.amount / 100).toFixed(2))}" required></label><label class="field">日期<input data-draft-field="date" aria-label="第 ${i + 1} 笔日期" type="date" value="${e.date}" required min="1900-01-01" max="2100-12-31"></label><label class="field smart-note">备注 · 仅在本机<input data-draft-field="note" aria-label="第 ${i + 1} 笔备注" value="${esc(e.note)}" maxlength="100"></label></div></article>`).join('')}${classificationPreview()}<div class="smart-confirm-bar"><button class="button secondary" type="button" data-ai-action="classify">${icon('sparkles')}${ai.smartBusy ? '正在整理…' : 'AI 辅助分类'}</button><button class="button primary" type="submit" ${ai.saving ? 'disabled' : ''}>确认记入 ${ai.drafts.length} 笔</button></div></fieldset></form><p class="ai-footnote">未配置 AI 也可以直接核对后入账。AI 只辅助分类，不改动本地金额和日期。</p>`;
   }
   function syncDrafts(skip = -1) {
     document.querySelectorAll('.smart-draft').forEach(row => {
       if (Number(row.dataset.draftIndex) === skip) return;
       const draft = ai.drafts[Number(row.dataset.draftIndex)];
-      row.querySelectorAll('[data-draft-field]').forEach(input => { draft[input.dataset.draftField] = input.dataset.draftField === 'amount' ? L.cents(input.value) : input.value; });
+      row.querySelectorAll('[data-draft-field]').forEach(input => {
+        const field = input.dataset.draftField;
+        if (field !== 'amount') draft[field] = input.value;
+        else {
+          draft.amountText = input.value;
+          if (skip === -1) draft.amount = L.cents(input.value);
+        }
+      });
     });
   }
   async function classifyDrafts() {
-    if (ai.saving || ai.smartBusy || !ai.drafts.length) return;
+    if (ai.saving || ai.smartBusy || !ai.drafts.length || draftsStale()) return;
+    const candidates = eligibleDrafts();
+    if (!candidates.length) {
+      $('#smart-error').textContent = 'AI 只整理普通收入和支出。请手动核对账单性质和分类。';
+      return;
+    }
     if (!ai.status?.configured) { openSettings(); return; }
     try { syncDrafts(); } catch (error) { $('#smart-error').textContent = error.message; return; }
     const drafts = ai.drafts, mode = state.mode, controller = new AbortController();
     ai.smartController = controller; ai.smartBusy = true; $('#smart-error').textContent = ''; draftHTML();
     const timeout = setTimeout(() => controller.abort(), 65000);
     try {
-      const response = await apiRequest('/api/ai', P.categoryPacket(drafts), controller);
+      const response = await apiRequest('/api/ai', P.categoryPacket(candidates), controller);
       if (!smart.open || controller.signal.aborted || state.mode !== mode || ai.drafts !== drafts) return;
-      if (!Array.isArray(response.result?.items) || response.result.items.length !== drafts.length) throw Error('AI 返回的草稿数量不一致，请手动核对。');
+      if (!Array.isArray(response.result?.items) || response.result.items.length !== candidates.length) throw Error('AI 返回的草稿数量不一致，请手动核对。');
       const seen = new Set();
       for (const item of response.result.items) {
         const index = Number(item.id.slice(1));
-        if (!/^T\d+$/.test(item.id) || !drafts[index] || seen.has(item.id) || !L.categories[item.type]?.includes(item.category)) throw Error('AI 分类结果不一致，请手动核对。');
+        if (item.id !== 'T' + index || !candidates[index] || seen.has(item.id) ||
+            item.type !== draftChoice(candidates[index]) || !L.categories[item.type]?.includes(item.category)) {
+          throw Error('AI 分类结果不一致，请手动核对。');
+        }
         seen.add(item.id);
       }
-      for (const item of response.result.items) { const draft = drafts[Number(item.id.slice(1))];
-        if (draft.hints.includes('待确认') || !['expense','income'].includes(draftChoice(draft))) continue;
-        draft.type = draft.choice = item.type;
-        draft.category = item.category; }
-      toast('AI 已整理分类，请核对后入账。');
-    } catch (error) { if (smart.open && ai.smartController === controller && ai.drafts === drafts) $('#smart-error').textContent = error.name === 'AbortError' ? '分类已取消或超时，草稿仍保留。' : error.message; }
+      for (const item of response.result.items) candidates[Number(item.id.slice(1))].category = item.category;
+      toast(`AI 已整理 ${candidates.length} 笔普通收支的分类，请核对后入账。`);
+    } catch (error) { if (smart.open && ai.smartController === controller && ai.drafts === drafts && !draftsStale()) $('#smart-error').textContent = error.name === 'AbortError' ? '分类已取消或超时，草稿仍保留。' : error.message; }
     finally {
       clearTimeout(timeout);
       if (ai.smartController === controller) { ai.smartBusy = false; ai.smartController = null; if (smart.open) draftHTML(); }
     }
   }
   $('#smart-raw').addEventListener('input', () => {
-    ai.smartController?.abort();
-    ai.drafts = [];
-    $('#smart-error').textContent = '';
-    draftHTML();
+    const stale = draftsStale();
+    if (stale) ai.smartController?.abort();
+    $('#smart-error').textContent = stale ? '原文已修改。还原原文可以继续编辑，重新生成会替换当前草稿。' : '';
+    const fields = $('#smart-fields');
+    if (fields) fields.disabled = stale || ai.smartBusy || ai.saving;
   });
   smart.addEventListener('close', () => { ai.smartController?.abort(); });
 
   document.addEventListener('click', event => {
     const button = event.target.closest('button'); if (!button) return;
     if (button.dataset.aiShortcut !== undefined) { changeQuestion(shortcuts[Number(button.dataset.aiShortcut)]); renderAssistant(); return; }
-    if (button.dataset.aiRemove !== undefined) { if (ai.saving) return; try { syncDrafts(Number(button.dataset.aiRemove)); ai.drafts.splice(Number(button.dataset.aiRemove), 1); draftHTML(); } catch (error) { $('#smart-error').textContent = error.message; } return; }
+    if (button.dataset.aiRemove !== undefined) {
+      if (ai.saving || ai.smartBusy || draftsStale()) return;
+      const index = Number(button.dataset.aiRemove);
+      syncDrafts(index);
+      ai.drafts.splice(index, 1);
+      $('#smart-error').textContent = '';
+      draftHTML();
+      return;
+    }
     const action = button.dataset.aiAction;
     if (action === 'open') openAssistant('chat');
     if (action === 'review') openAssistant('review');
@@ -243,7 +276,12 @@
     if (action === 'parse') {
       if (ai.saving || ai.smartBusy) return;
       $('#smart-error').textContent = '';
-      try { ai.drafts = P.parseEntries($('#smart-raw').value); ai.saving = false; draftHTML(); }
+      try {
+        const raw = $('#smart-raw').value;
+        ai.drafts = P.parseEntries(raw);
+        ai.draftSource = raw.trim();
+        draftHTML();
+      }
       catch (error) { $('#smart-error').textContent = error.message; }
     }
     if (action === 'classify') void classifyDrafts();
@@ -276,13 +314,11 @@
       const draft = ai.drafts[index];
       draft.choice = type;
       draft.typeHint = ['expense','income'].includes(type) ? type : 'unknown';
-      const preview = $('#smart-preview .ai-payload');
-      if (preview) preview.outerHTML = privacyPreview(P.categoryPacket(ai.drafts));
+      const preview = $('#smart-payload');
+      if (preview) preview.outerHTML = classificationPreview();
       const category = row.querySelector('[data-draft-field="category"]');
-      const previous = category.value;
-      const allowed = draftCategories(draft);
-      category.innerHTML = allowed.map(c => `<option>${c}</option>`).join('');
-      category.value = allowed.includes(previous) ? previous : allowed.at(-1);
+      draft.category = category.value;
+      category.innerHTML = draftCategoryOptions(draft);
     }
   });
   document.addEventListener('submit', event => {
@@ -316,7 +352,7 @@
   settings.addEventListener('close', () => { $('#ai-key').value = ''; });
   document.addEventListener('submit', async event => {
     if (event.target.id !== 'smart-save-form') return;
-    event.preventDefault(); if (ai.saving || ai.smartBusy || !ai.drafts.length) return;
+    event.preventDefault(); if (ai.saving || ai.smartBusy || !ai.drafts.length || draftsStale()) return;
     try {
       if (state.mode !== ai.smartMode) throw Error('账本已切换，请重新打开一句话记账。');
       syncDrafts();
@@ -335,6 +371,5 @@
       $('[data-ai-action="parse"]').disabled = false;
     }
   });
-  mountCard();
   if (['127.0.0.1', 'localhost'].includes(location.hostname) && location.protocol === 'http:') void loadStatus();
 })();

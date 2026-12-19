@@ -19,6 +19,9 @@
   function normalizeAmounts(text) {
     const clean = text.replace(/(?<![\d.,])\d{1,3}(?:,\d{3})+(?!\d|,\d)/g, value => value.replaceAll(',', ''));
     if (/\d,\d/.test(clean)) throw Error('请检查金额的千位分隔符，多笔账单请用中文逗号分隔。');
+    if (/\d\s*(?:万|亿|千(?!克|米)|百(?!货)|[kKwW](?![a-zA-Z\d]))/.test(clean)) {
+      throw Error('请将金额换算为元后填写，例如“工资15000元”。');
+    }
     return clean;
   }
 
@@ -75,12 +78,12 @@
     const excludeRent = /(?:去掉|不算|不含|扣除|除去|排除)\s*房租/.test(text);
     let rest = text.replace(excludePattern, '').replace(rangePattern, '').replace(explicitPattern, '');
     const bounds = [];
-    rest = rest.replace(/(超过|大于|小于|至少|至多|不低于|不高于|高于|低于|>=|<=|>|<|≥|≤)\s*([\d.]+)\s*(?:元|块)?/g, (_, op, value) => {
+    rest = rest.replace(/(不超过|不大于|不小于|超过|大于|小于|至少|至多|不低于|不高于|高于|低于|>=|<=|>|<|≥|≤)\s*([\d.]+)\s*(?:元|块)?/g, (_, op, value) => {
       if (!/^\d+(?:\.\d{1,2})?$/.test(value)) throw Error('金额筛选最多支持两位小数。');
       const amount = Math.round(Number(value) * 100);
       if (!Number.isSafeInteger(amount) || amount < 0 || amount > 99999999999) throw Error('金额筛选超出范围。');
       // Keep the strongest bound in each direction, as shown by the query editor.
-      const operator = /至少|不低于|>=|≥/.test(op) ? 'gte' : /至多|不高于|<=|≤/.test(op) ? 'lte' : /超过|大于|高于|>/.test(op) ? 'gt' : 'lt';
+      const operator = /至少|不低于|不小于|>=|≥/.test(op) ? 'gte' : /至多|不高于|不超过|不大于|<=|≤/.test(op) ? 'lte' : /超过|大于|高于|>/.test(op) ? 'gt' : 'lt';
       const old = bounds.find(b => b.op[0] === operator[0]);
       if (!old) bounds.push({ op: operator, amount });
       else if ((operator[0] === 'g' ? amount > old.amount : amount < old.amount) ||
@@ -101,12 +104,24 @@
     const warning = rest ? '有未完全识别的内容，已填入本地备注关键词；请核对下方条件，可修改后重新统计。' : '';
     if (rest) noteKeyword = [noteKeyword, rest].filter(Boolean).join(' ');
     const category = categories.length === 1 ? categories[0] : 'all';
-    const measure = /结余/.test(text) ? 'balance' : /收支|收入.*支出|支出.*收入/.test(text) ? 'all' : /收入/.test(text) ? 'income' : /支出|消费|开销|开支|花|预算/.test(text) || categories.some(c => L.categories.expense.includes(c)) || noteKeyword ? 'expense' : categories.some(c => L.categories.income.includes(c)) ? 'income' : 'all';
+    const hasIncome = categories.some(c => L.categories.income.includes(c));
+    const hasExpense = categories.some(c => L.categories.expense.includes(c));
+    let measure = 'all';
+    if (/结余/.test(text)) measure = 'balance';
+    else if (/收支|收入.*支出|支出.*收入/.test(text)) measure = 'all';
+    else if (/收入/.test(text)) measure = 'income';
+    else if (/支出|开销|开支|花|预算/.test(text)) measure = 'expense';
+    else if (hasIncome && hasExpense) measure = 'all';
+    else if (hasExpense || /消费/.test(text) || noteKeyword) measure = 'expense';
+    else if (hasIncome) measure = 'income';
     return { focus, months, category, categories, excludeRent, measure, averageUnit, noteKeyword, bounds, warning };
   }
 
   function packet(book, anchor, query = { focus: 'review', months: Array.from({ length: 6 }, (_, i) => L.shiftMonth(anchor, -i)), category: 'all', excludeRent: false }, today = L.localDate()) {
     const measure = query.measure || 'all';
+    if (query.focus === 'compare' && query.months.length !== 2) {
+      throw Error('比较需要恰好两个月，请指定两个月份，或改用合计、月均查询。');
+    }
     if (query.focus === 'budget' && (!['expense', 'all'].includes(measure) ||
         [query.category, ...(query.categories || [])].some(name => L.categories.income.includes(name)))) {
       throw Error('预算仅适用于支出，请选择支出类型和对应分类。');
@@ -123,7 +138,9 @@
     const filtered = !!(partialFilter || query.category !== 'all' || query.categories?.length || measure !== 'all');
     const categoryMatches = e => query.categories?.length ? query.categories.includes(e.category) : query.category === 'all' || e.category === query.category;
     const selectedRows = L.accountingEntries(book).filter(e => query.months.includes(e.date.slice(0, 7)) && categoryMatches(e) && (!query.excludeRent || !/房租/.test(e.note)) && (!['income', 'expense'].includes(measure) || e.type === measure) && keywords.every(k => e.note.toLocaleLowerCase().includes(k.toLocaleLowerCase())) && bounds.every(b => ({ gt: Math.abs(e.amount) > b.amount, gte: Math.abs(e.amount) >= b.amount, lt: Math.abs(e.amount) < b.amount, lte: Math.abs(e.amount) <= b.amount })[b.op]) && (!isDaily || e.date.slice(0, 7) !== today.slice(0, 7) || e.date <= today));
-    const selectedIds = new Set(selectedRows.map(e => e.id));
+    // Use the same category as the totals, but display the original money direction.
+    const sourceRows = selectedRows.map(e => ['refund','reimbursement'].includes(e.kind) ?
+      {...e, type:'income', amount:Math.abs(e.amount)} : e);
     const periods = query.months.map((month, i) => {
       const rows = selectedRows.filter(e => e.date.startsWith(month));
       const income = rows.filter(e => e.type === 'income').reduce((s, e) => s + e.amount, 0);
@@ -175,18 +192,19 @@
     const top = rankedCategories.map(category => ({ category, amount: categoryPeriods.reduce((s, period) => s + (period.categories.find(c => c.category === category)?.amount || 0), 0) })).filter(c => c.amount > 0).sort((a, b) => b.amount - a.amount).slice(0, 4);
     for (const row of top) add('category', row.amount, row.category, query.focus === 'review' ? 'P0' : 'all', row.category);
     add('count', query.focus === 'review' ? p.count : total('count'), '参与统计账单数', query.focus === 'review' ? 'P0' : 'all', query.category, 'count');
-    return { payload: { task: query.focus === 'review' ? 'review' : 'question', data: { focus: query.focus, periods, facts, category: query.category, excludeRent: !!query.excludeRent, measure, averageUnit, filtered } }, labels, months: query.months, query, sourceRows: book.entries.filter(e => selectedIds.has(e.id)), scope: `${[...query.months].reverse().join('、')} · ${query.categories?.length ? query.categories.join('、') : query.category === 'all' ? '全部分类' : query.category} · ${{ income: '收入', expense: '支出', balance: '结余', all: '收支' }[measure]}${query.excludeRent ? ' · 排除备注含“房租”的记录' : ''}${keywords.length ? ' · 备注同时包含：' + keywords.join('、') : ''}${bounds.length ? ' · 单笔金额绝对值' + bounds.map(b => ({ gt: '>', gte: '≥', lt: '<', lte: '≤' })[b.op] + '¥' + money(b.amount)).join('且') : ''}${isDaily ? ' · 日均含零消费日；本月截至今天，历史及未来月份按整月' : ''}` };
+    return { payload: { task: query.focus === 'review' ? 'review' : 'question', data: { focus: query.focus, periods, facts, category: query.category, excludeRent: !!query.excludeRent, measure, averageUnit, filtered } }, labels, months: query.months, query, sourceRows, scope: `${[...query.months].reverse().join('、')} · ${query.categories?.length ? query.categories.join('、') : query.category === 'all' ? '全部分类' : query.category} · ${{ income: '收入', expense: '支出', balance: '结余', all: '收支' }[measure]}${query.excludeRent ? ' · 排除备注含“房租”的记录' : ''}${keywords.length ? ' · 备注同时包含：' + keywords.join('、') : ''}${bounds.length ? ' · 单笔金额绝对值' + bounds.map(b => ({ gt: '>', gte: '≥', lt: '<', lte: '≤' })[b.op] + '¥' + money(b.amount)).join('且') : ''}${isDaily ? ' · 日均含零消费日；本月截至今天，历史及未来月份按整月' : ''}` };
   }
 
   function redactIdentifiers(text) {
     return text.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[本地保留]')
       .replace(/(?:\+?86[-\s]?)?1[3-9](?:[-\s]?\d){9}(?!\d)/g, '[本地保留]')
       .replace(/(?<!\d)\d{17}[\dXx](?!\d)|(?<!\d)\d{15,19}(?!\d)/g, '[本地保留]')
-      .replace(/(?:订单号?|账号|账户|身份证|卡号|电话|手机|单号)\s*[:：]?\s*[A-Za-z0-9-]+/g, '[本地保留]');
+      .replace(/(?:订单号?|账号|账户|身份证|卡号|电话|手机(?!\s*[:：]?\s*[-+]?\d[\d.]*\s*(?:元|块|人民币))|单号)\s*[:：]?\s*[A-Za-z0-9-]+/g, '[本地保留]');
   }
 
   const fullDate = /(?<!\d)(19\d{2}|20\d{2}|2100)[年/-](\d{1,2})[月/-](\d{1,2})(?:日|号|(?![\d.]))/;
   const shortDate = /(?<![\d年])(\d{1,2})月(\d{1,2})(?:日|号|(?![\d.]))/;
+  const dayOnly = /^\s*(\d{1,2})(?:日|号)/;
   function dateFrom(text, today) {
     const [year] = today.split('-');
     if (/(?:\d月|\d{4}[-/]\d{1,2}[-/])(?:\d{3}|\d+(?:\.\d+)?\s*(?:元|块|人民币))/.test(text)) {
@@ -209,7 +227,12 @@
     const clauses = normalizeAmounts(text).split(/[，,；;\n]+|还有|然后|以及/).filter(s => s.trim());
     for (const original of clauses) {
       if (/\d月|\d{4}[-/]|今天|昨天|前天/.test(original)) date = dateFrom(original, today);
-      const safe = redactIdentifiers(original).replace(fullDate, '').replace(shortDate, '');
+      const day = original.match(dayOnly);
+      if (day) {
+        date = date.slice(0, 8) + day[1].padStart(2, '0');
+        if (!L.validDate(date)) throw Error('输入中有无效日期，请检查后重试。');
+      }
+      const safe = redactIdentifiers(original).replace(dayOnly, '').replace(fullDate, '').replace(shortDate, '');
       // Validate each whole number, so a bad second amount cannot disappear from a batch.
       const matches = [...safe.matchAll(/(?<![\d.])(?:[¥￥]\s*)?(\d[\d.]*|\.\d[\d.]*)\s*(元|块|人民币)?/g)];
       let cursor = 0;

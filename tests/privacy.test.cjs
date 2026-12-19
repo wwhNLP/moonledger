@@ -119,6 +119,39 @@ test('a date applies to its own clause and following entries, never earlier ones
   assert.deepEqual(dates('昨天午饭38元，今天打车26元，晚餐50元'), ['2026-08-31', '2026-09-01', '2026-09-01']);
   assert.deepEqual(dates('2024-02-29午饭38元，晚餐50元'), ['2024-02-29', '2024-02-29']);
 });
+test('explicit phone prices survive identifier redaction and scaled units cannot shrink silently', () => {
+  const rows = P.parseEntries('午饭38元，手机3000元，电话13812345678', '2026-03-20');
+  assert.deepEqual(rows.map(e=>[e.amount,e.category]), [[3800,'餐饮美食'],[300000,'购物消费']]);
+  assert.equal(P.parseEntries('手机2,999.99元')[0].amount,299999);
+  assert.ok(!P.redactIdentifiers('手机13812345678').includes('13812345678'));
+  for(const text of ['工资1.5万元','薪水8千','午饭38元，房租3k']) {
+    assert.throws(()=>P.parseEntries(text),/换算为元/);
+  }
+  assert.throws(()=>P.parseQuestion('本月支出超过1.5万元','2026-03'),/换算为元/);
+});
+test('a day-only clause inherits the prior month and validates its calendar date', () => {
+  const dates = text => P.parseEntries(text,'2026-03-20').map(e=>e.date);
+  assert.deepEqual(dates('3月12日午饭38元，13日打车26元'),['2026-03-12','2026-03-13']);
+  assert.deepEqual(dates('2024年2月28日午饭38元，29号打车26元'),['2024-02-28','2024-02-29']);
+  assert.throws(()=>dates('2月28日午饭38元，29日打车26元'),/无效日期/);
+});
+test('negated bounds include equality, mixed categories retain both flows and comparisons require two months', () => {
+  const meal = {date:'2026-12-01',type:'expense',category:'餐饮美食',note:''};
+  const entries = [9999,10000,10001].map(amount=>({...meal,id:String(amount),amount}));
+  entries.push({...meal,id:'salary',amount:500000,type:'income',category:'工资薪酬'});
+  const query = text => P.parseQuestion(text,'2026-12');
+  const data = text => P.packet({entries,budgets:{}},'2026-12',query(text)).payload.data;
+  for(const op of ['不超过','不大于','不小于']){
+    const text = '本月支出'+op+'100元';
+    assert.equal(query(text).noteKeyword,'');
+    assert.equal(data(text).periods[0].expense,op==='不小于'?20001:19999);
+  }
+  const both=data('本月工资和餐饮');
+  assert.equal(both.measure,'all');
+  assert.deepEqual([both.periods[0].income,both.periods[0].expense],[500000,30000]);
+  assert.deepEqual(query('最近三个月支出变化').months,['2026-12','2026-11','2026-10']);
+  assert.throws(()=>data('最近三个月支出变化'),/两个月/);
+});
 test('only month separators expand a range, and a named year applies to its endpoints', () => {
   const months = text => P.parseQuestion(text, '2026-12').months;
   assert.deepEqual(months('1月和3月支出至少100元'), ['2026-03', '2026-01']);
@@ -176,6 +209,8 @@ test('income-only filters cannot produce a misleading expense budget', () => {
   const q = P.parseQuestion('本月预算', '2026-09');
   assert.throws(() => P.packet(b, '2026-09', {...q, measure:'income'}), /仅适用于支出/);
   assert.throws(() => P.packet(b, '2026-09', {...q, categories:['工资薪酬']}), /仅适用于支出/);
+  assert.throws(() => P.packet(b, '2026-09', {...q, category:'工资薪酬', categories:[]}), /仅适用于支出/);
+  assert.throws(() => P.packet(b, '2026-09', {...q, categories:['餐饮美食','工资薪酬']}), /仅适用于支出/);
   assert.equal(P.packet(b, '2026-09', q).payload.data.periods[0].expense, L.summarize(b, '2026-09').expense);
 });
 test('an uncertain draft requires a decision and recovered money cannot inflate income', () => {
@@ -183,7 +218,137 @@ test('an uncertain draft requires a decision and recovered money cannot inflate 
   assert.throws(() => P.draftEntry(draft), /确认/);
   const entries = ['refund','reimbursement','transfer'].map(choice =>
     P.draftEntry({...draft,choice,category:'购物消费'}));
+  assert.deepEqual(entries.map(e => [e.kind,e.type,L.summarize({entries:[e]},'2026-09').expense]), [
+    ['refund','income',-3000], ['reimbursement','income',-3000], ['transfer','expense',0]
+  ]);
   const s = L.summarize({entries},'2026-09');
   assert.equal(s.income,0);
   assert.equal(s.expense,-6000);
+});
+
+// Exercise the real draft event handlers with in-memory form controls and a local API stub.
+async function draftDialog(status = {configured:true, csrfToken:'test-token'}, ok = true, entries = []) {
+  const controls = new Map(), calls = [], nav = {hidden:true};
+  const element = () => ({
+    listeners:{}, value:'', innerHTML:'', dataset:{},
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+    emit(type, target) { return Promise.all(this.listeners[type].map(fn => fn({target, preventDefault(){}}))); },
+    setAttribute(){}, focus(){}, showModal(){this.open=true;}, close(){this.open=false;}
+  });
+  function $(key) {
+    if (!controls.has(key)) controls.set(key, element());
+    return controls.get(key);
+  }
+  let rows = [], saved;
+  const document = Object.assign(element(), {
+    createElement: element,
+    querySelectorAll: selector => selector === '.smart-draft' ? rows : [nav],
+    body: { appendChild(node){controls.set('#'+node.id,node);}, classList:{toggle(){}} }
+  });
+  const fetch = async (path, options) => {
+    if (path === '/api/status') return {ok, json:async()=>status};
+    calls.push(JSON.parse(options.body));
+    return {ok:true, json:async()=>({result:{items:[{id:'T0', type:'expense', category:'交通出行'}]}})};
+  };
+  const settle = () => new Promise(done => setImmediate(done));
+  const click = async dataset => {
+    await document.emit('click',{closest:()=>({dataset})});
+    await settle();
+  };
+  require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve('../dist/ai.js'),'utf8'), {
+    document, window:{MoonPrivacy:P,MoonChat:{stop(){}}}, state:{mode:'own',month:'2026-12'}, L, $, fetch, location:{hostname:'localhost', protocol:'http:'},
+    AbortController, setTimeout, clearTimeout, icon:()=>'', esc:String, toast(){}, book:()=>({entries,budgets:{}}),fmt:n=>(n/100).toFixed(2),
+    commit:async next=>{saved=next;return true;},setMonth(){}
+  });
+  await click({aiAction:'smart'});
+  return {
+    $, nav, calls, click, saved:()=>saved,
+    async parse(text) {
+      $('#smart-raw').value=text;
+      await click({aiAction:'parse'});
+      const articles=$('#smart-preview').innerHTML.split('<article class="smart-draft"').slice(1);
+      rows=articles.map((html,i)=>{
+        const inputs={};
+        for (const [,key,value] of html.matchAll(/<input data-draft-field="(\w+)"[^>]*value="([^"]*)"/g)) {
+          inputs[key]={dataset:{draftField:key},value};
+        }
+        inputs.choice={dataset:{draftField:'choice'},value:html.match(/<option value="([^"]*)" selected>/)[1]};
+        inputs.category={dataset:{draftField:'category'},value:html.match(/<option selected>([^<]+)/)[1]};
+        return {dataset:{draftIndex:String(i)},inputs,querySelector:()=>inputs.category,querySelectorAll:()=>Object.values(inputs)};
+      });
+      return rows.map(row=>row.inputs);
+    },
+    choice(i,value) {
+      rows[i].inputs.choice.value=value;
+      return document.emit('change',{value, matches:()=>true, closest:()=>rows[i]});
+    },
+    save:()=>document.emit('submit',{id:'smart-save-form'})
+  };
+}
+test('unavailable JSON endpoints stay hidden but a local settings error allows configuration', async () => {
+  assert.equal((await draftDialog({error:'Not found'}, false)).nav.hidden,true);
+  assert.equal((await draftDialog({configured:true, csrfToken:' '})).nav.hidden,true);
+  assert.equal((await draftDialog({error:'配置错误', csrfToken:'test-token'}, false)).nav.hidden,false);
+});
+test('local evidence names the effective category and distinguishes recoveries from ordinary income', async () => {
+  const meal={id:'meal',date:'2026-12-01',amount:10000,type:'expense',category:'餐饮美食',note:'午饭'};
+  const recovery={...meal,relatedId:'meal',amount:1000,type:'income',category:'其他支出',note:'回款'};
+  const entries=[meal,{...recovery,id:'a',kind:'refund'},{...recovery,id:'b',kind:'reimbursement'}];
+  const d=await draftDialog(undefined,true,entries);
+  await d.click({aiAction:'tab-question'});
+  d.$('#ai-question').value='本月餐饮支出';
+  await d.click({aiAction:'prepare'});
+  const html=d.$('#ai-body').innerHTML;
+  assert.match(html,/餐饮美食 · 退款冲减/);
+  assert.match(html,/餐饮美食 · 报销冲减/);
+  assert.match(html,/¥80\.00/);
+  assert.equal((html.match(/\+10\.00/g)||[]).length,2);
+  assert.equal(d.calls.length,0);
+});
+test('refund drafts require a manual choice and survive source edits without stale saves', async () => {
+  const d=await draftDialog(), text='收到退款30元';
+  const [row]=await d.parse(text);
+  const preview=d.$('#smart-preview');
+  assert.match(preview.innerHTML, /<option value="" selected>请选择性质/);
+  assert.match(preview.innerHTML, /<option selected>其他支出/);
+  await d.save();
+  assert.equal(d.saved(),undefined);
+  assert.match(d.$('#smart-error').textContent,/确认/);
+  await d.choice(0,'refund');
+  row.category.value='购物消费';
+  row.amount.value='18.50';
+  await d.click({aiAction:'classify'});
+  assert.equal(d.calls.length,0);
+  const input=d.$('#smart-raw');
+  input.value='收到退款50元';
+  await input.emit('input');
+  assert.equal(d.$('#smart-fields').disabled,true);
+  await d.save();
+  assert.equal(d.saved(),undefined);
+  input.value=text+' ';
+  await input.emit('input');
+  assert.equal(d.$('#smart-fields').disabled,false);
+  await d.save();
+  const [entry]=d.saved().entries;
+  assert.deepEqual([entry.kind,entry.category,entry.amount],['refund','购物消费',1850]);
+});
+test('only confirmed ordinary drafts participate in classification, preserving original positions', async () => {
+  const d=await draftDialog();
+  await d.parse('收到退款30元，转给朋友打车26元');
+  await d.choice(1,'expense');
+  await d.click({aiAction:'classify'});
+  assert.equal(d.calls.length,1);
+  assert.deepEqual(d.calls[0].data.candidates.map(c=>[c.id,c.typeHint]),[['T0','expense']]);
+  const [,first,second]=d.$('#smart-preview').innerHTML.split('<article class="smart-draft"');
+  assert.match(first,/<option selected>其他支出/);
+  assert.match(second,/<option selected>交通出行/);
+});
+test('removing an incomplete row preserves an empty amount on another row', async () => {
+  const d=await draftDialog(),rows=await d.parse('午饭38元，打车26元');
+  for(const row of rows)row.amount.value='';
+  await d.click({aiRemove:'0'});
+  const html=d.$('#smart-preview').innerHTML;
+  assert.match(html,/待确认 · 1 笔/);
+  assert.match(html,/data-draft-field="amount"[^>]*value=""/);
+  assert.match(html,/<option selected>交通出行/);
 });
