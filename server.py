@@ -6,7 +6,7 @@ import collections
 import functools
 import http.server
 import json
-import math
+from decimal import Decimal
 import os
 from pathlib import Path
 import re
@@ -17,6 +17,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from import_xlsx import read_xlsx
 from chat_bridge import ChatError, clean_request as clean_chat, stream_chat, cancel as cancel_chat, status as chat_status, stop_jobs as stop_chat_jobs
 
@@ -153,14 +154,16 @@ def save_config(raw):
     if not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{1,79}', model):
         raise UserError('模型名称格式不正确。')
     with CONFIG_LOCK:
-        local = {}
         try:
-            if CONFIG.exists():
-                local = json.loads(CONFIG.read_text())
-                if not isinstance(local, dict):
-                    local = {}
+            local = json.loads(CONFIG.read_text(encoding='utf-8'))
+            if not isinstance(local, dict):
+                raise ValueError
+        except FileNotFoundError:
+            local = {}
         except (OSError, ValueError):
-            pass
+            if not raw.get('apiKey') and raw.get('clearKey') is not True:
+                raise UserError('无法读取原有设置，已取消保存以保留原密钥。请检查配置文件。', 500, 'CONFIG_READ') from None
+            local = {}
         key = raw.get('apiKey', '')
         if not isinstance(key, str) or len(key) > 256 or (key and not re.fullmatch(r'[A-Za-z0-9_-]{10,256}', key)):
             raise UserError('API Key 格式不正确，请检查是否完整。')
@@ -205,6 +208,15 @@ def prompt_for(payload):
 
 
 def validate_result(result, payload):
+    try:
+        return validate_model_fields(result, payload)
+    except UserError as error:
+        if error.code != 'INVALID_REQUEST':
+            raise
+        raise UserError('AI 返回字段不正确，请重试。', 502, 'AI_RESPONSE') from None
+
+
+def validate_model_fields(result, payload):
     if payload['task'] == 'categorize':
         exact_keys(result, ['items'])
         if not isinstance(result['items'], list) or len(result['items']) != len(payload['data']['candidates']):
@@ -225,34 +237,40 @@ def validate_result(result, payload):
     exact_keys(result, ['summary', 'insights', 'suggestions'])
     # Permit grounded numbers, instead of rejecting an otherwise valid answer
     # simply because it repeats the locally computed daily average.
-    money_numbers = {abs(row['value'] / 100) for row in payload['data']['facts'] if row['unit'] == 'cents'}
-    count_numbers = {abs(row['value']) for row in payload['data']['facts'] if row['unit'] != 'cents'}
+    money_numbers = {row['value'] for row in payload['data']['facts'] if row['unit'] == 'cents'}
+    count_numbers = {row['value'] for row in payload['data']['facts'] if row['unit'] != 'cents'}
     for period in payload['data']['periods']:
-        money_numbers.update(abs(period[key] / 100) for key in ['income', 'expense', 'balance', 'budget'] if period[key] is not None)
+        money_numbers.update(period[key] for key in ['income', 'expense', 'balance', 'budget'] if period[key] is not None)
         count_numbers.add(period['count'])
         if 'days' in period:
             count_numbers.add(period['days'])
-        money_numbers.update(abs(row['amount'] / 100) for row in period['categories'])
-    allowed_numbers = money_numbers | count_numbers
+        money_numbers.update(row['amount'] for row in period['categories'])
     known_ids = {row['id'] for row in payload['data']['facts']} | {row['id'] for row in payload['data']['periods']}
-    def text(value, limit):
+    def text(value, limit, fact):
         if not isinstance(value, str) or not value.strip() or len(value) > limit:
             raise UserError('AI 返回内容不完整，请重试。', 502, 'AI_RESPONSE')
         checked = re.sub(r'(?<![A-Za-z0-9])[FP]\d+(?!\d)', lambda match: '' if match.group() in known_ids else match.group(), value)
         invalid = False
-        for match in re.finditer(r'[¥￥]?\s*\d+(?:,\d{3})*(?:\.\d+)?', checked):
-            token = match.group().strip()
-            monetary = token.startswith(('¥', '￥')) or re.match(r'\s*(?:元|块|人民币)', checked[match.end():])
-            number_value = float(token.lstrip('¥￥').strip().replace(',', ''))
-            invalid |= number_value not in (money_numbers if monetary else allowed_numbers)
+        allowed = money_numbers
+        if fact is not None:
+            allowed = {fact['value']} if fact['unit'] == 'cents' else set()
+        for match in re.finditer(r'([¥￥]?\s*[+−负-]?\s*[¥￥]?\s*)([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)', checked):
+            prefix, digits = match.groups()
+            monetary = re.search(r'[¥￥]', prefix) or re.match(r'\s*(?:元|块|人民币)', checked[match.end():])
+            amount = Decimal(digits.replace(',', ''))
+            if re.search(r'[−负-]', prefix):
+                amount = amount.copy_negate()
+            if not monetary and amount in count_numbers:
+                continue
+            invalid |= amount.as_tuple().exponent < -2 or amount * 100 not in allowed
         if invalid or re.search(r'\d\s*[％%]|[零一二三四五六七八九十百千万亿]+\s*(?:元|％|%)', checked):
             raise UserError('AI 文本含有无法核对的推算。', 502, 'AI_UNGROUNDED')
         return value.strip()
     omitted = False
-    def grounded(value, limit):
+    def grounded(value, limit, fact=None):
         nonlocal omitted
         try:
-            return text(value, limit)
+            return text(value, limit, fact)
         except UserError as error:
             if error.code != 'AI_UNGROUNDED':
                 raise
@@ -261,13 +279,13 @@ def validate_result(result, payload):
     summary = grounded(result['summary'], 500) or '统计结果已在本地核对，可查看下方金额与计算口径。'
     if not isinstance(result['insights'], list) or len(result['insights']) > 4 or not isinstance(result['suggestions'], list) or len(result['suggestions']) > 3:
         raise UserError('AI 响应结构不正确。', 502, 'AI_RESPONSE')
-    facts = {row['id'] for row in payload['data']['facts']}
+    facts = {row['id']: row for row in payload['data']['facts']}
     insights = []
     for row in result['insights']:
         exact_keys(row, ['factId', 'explanation'])
         if row['factId'] not in facts:
             raise UserError('AI 引用了不存在的依据。', 502, 'AI_RESPONSE')
-        explanation = grounded(row['explanation'], 350)
+        explanation = grounded(row['explanation'], 350, facts[row['factId']])
         if explanation:
             insights.append({'factId': row['factId'], 'explanation': explanation})
     suggestions = [value for s in result['suggestions'] if (value := grounded(s, 200))]
@@ -431,7 +449,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 try:
                     data = base64.b64decode(raw['file'], validate=True)
                     return self.reply({'sheets': read_xlsx(data)})
-                except (ValueError, OSError, KeyError, OverflowError):
+                except (ValueError, OSError, KeyError, OverflowError, zipfile.BadZipFile):
                     raise UserError('无法解析表格，请选择已解锁、未损坏且小于 10 MB 的 XLSX；也可使用 CSV。') from None
             if self.path == '/api/ai':
                 return self.reply(call_deepseek(clean_request(raw)))
