@@ -64,8 +64,9 @@
     if (month > today.slice(0,7)) elapsed = 0;
     if (month === today.slice(0,7)) elapsed = Number(today.slice(-2));
     const throughToday = daily.slice(0, elapsed).reduce((sum, day) => sum + day.expense, 0);
-    return {months, daily, current, previous: months.at(-2), items, positive, elapsed, transfers, futureCount,
-      average: elapsed ? Math.sign(throughToday) * Math.round(Math.abs(throughToday) / elapsed) : null};
+    // Match the local statistics query's rounding, including negative half cents.
+    const average = elapsed ? (Math.round(throughToday / elapsed) || 0) : null;
+    return {months, daily, current, previous: months.at(-2), items, positive, elapsed, transfers, futureCount, average};
   }
   const api = {selectRows, flow, originOf, totals, report};
   if (typeof module !== 'undefined') module.exports = api;

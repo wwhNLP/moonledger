@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const L = require('../dist/ledger.js');
 const I = require('../dist/insights.js');
+const P = require('../dist/privacy.js');
 const month = '2024-02';
 const day = (id, date, amount, extra={}) => ({id,date,amount,type:'expense',category:'餐饮美食',note:'',...extra});
 const book = L.validateBook({entries:[
@@ -21,7 +22,7 @@ test('category drilldown and daily series reconcile to ledger, including negativ
   assert.equal(r.previous.expense,4000);
   assert.equal(r.transfers,1);
   assert.equal(r.futureCount,2);
-  assert.equal(r.average,-151);
+  assert.equal(r.average,-150);
   assert.equal(r.daily.length,29);
   assert.equal(r.daily.reduce((sum,d)=>sum+d.expense,0),r.current.expense);
   assert.deepEqual(r.daily.map(d=>d.expense),[-1001,700,...Array(26).fill(0),50]);
@@ -30,6 +31,20 @@ test('category drilldown and daily series reconcile to ledger, including negativ
     const rows = I.selectRows(book,{month,category:c.name,filter:'net'});
     assert.equal(I.totals(rows).expense,c.expense);
     assert.equal(c.expense,L.breakdown(book,month).find(x=>x.name===c.name).amount);
+  }
+});
+test('daily net expense agrees with the query after a prior-month refund, including half cents',()=>{
+  const today='2024-02-02';
+  const query={focus:'average',averageUnit:'day',measure:'expense',category:'all',months:[month]};
+  for(const [amount, expected] of [[1001,-500],[1002,-501],[1,0]]){
+    const refunded=L.validateBook({entries:[
+      day('purchase','2024-01-31',amount),
+      day('refund','2024-02-01',amount,{kind:'refund',type:'income',relatedId:'purchase'})
+    ]});
+    const average=I.report(refunded,month,today).average;
+    const {facts}=P.packet(refunded,month,query,today).payload.data;
+    assert.equal(average,expected);
+    assert.ok(average === facts.find(f=>f.metric==='average').value);
   }
 });
 test('distinct filters include every entry exactly once and respect source and query',()=>{
