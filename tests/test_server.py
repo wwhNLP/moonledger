@@ -57,6 +57,21 @@ class PrivacyTests(unittest.TestCase):
         self.assertNotIn('sk-fake', json.dumps(payload))
         self.assertEqual(set(payload), {'configured', 'model', 'source', 'csrfToken'})
 
+    def test_frontend_assets_are_allowed_on_the_local_server(self):
+        import re
+        dist = server.ROOT / 'dist'
+        refs = re.findall(r'(?:href|src)="([^":]+)"', (dist / 'index.html').read_text(encoding='utf-8'))
+        refs.extend(re.findall(r'url\("([^":]+)"\)', (dist / 'styles.css').read_text(encoding='utf-8')))
+        self.assertIn('dashboard.js', refs)
+        self.assertIn('night.svg', refs)
+        for name in set(refs) - {'#overview'}:
+            with self.subTest(asset=name), patch.object(server.http.server.SimpleHTTPRequestHandler, 'do_GET') as serve:
+                self.assertTrue((dist / name).is_file())
+                handler = self.handler()
+                handler.path = '/' + name
+                handler.do_GET()
+                serve.assert_called_once()
+
     def test_private_config_is_not_a_static_asset(self):
         handler = self.handler(); handler.path = '/.local/deepseek.json'
         self.assertEqual(handler.do_GET()[1], 404)
@@ -88,7 +103,11 @@ class PrivacyTests(unittest.TestCase):
                       categories=[{'category': '餐饮美食', 'amount': -3000, 'count': 1}])
         data['data']['facts'][0]['value'] = -3000
         self.assertEqual(server.clean_request(data), data)
-        period['categories'][0]['category'] = '工资薪酬'
+        period.update(expense=0, balance=0, count=2, categories=[
+            {'category': '工资薪酬', 'amount': -3000, 'count': 1},
+            {'category': '兼职收入', 'amount': 3000, 'count': 1},
+        ])
+        data['data']['facts'][0]['value'] = 0
         with self.assertRaises(server.UserError): server.clean_request(data)
         data = fixture(); data['data']['periods'][0]['categories'][0]['category'] = '张三'
         with self.assertRaises(server.UserError): server.clean_request(data)
@@ -139,9 +158,9 @@ process.stdout.write(JSON.stringify(questions.map(q => P.packet(book, '2026-09',
     def test_model_output_cannot_invent_facts_or_amounts(self):
         response = {'summary': '餐饮值得留意', 'insights': [{'factId': 'F0', 'explanation': '可核对日常消费。'}], 'suggestions': ['定期检查支出分类。']}
         self.assertEqual(server.validate_result(response, fixture()), response)
-        grounded = {'summary': '餐饮净支出为38元。', 'insights': [{'factId': 'F0', 'explanation': 'P0收入100元，记录共2笔。'}], 'suggestions': ['可根据已记录金额安排预算。']}
+        grounded = {'summary': '餐饮净支出为38元。', 'insights': [{'factId': 'F0', 'explanation': 'P0净支出38元，记录共2笔。'}], 'suggestions': ['可根据已记录金额安排预算。']}
         self.assertEqual(server.validate_result(grounded, fixture()), grounded)
-        for unknown in ['你花了99999元', '净支出2元']:
+        for unknown in ['你花了99999元', '净支出2元', '支出为９９９元']:
             filtered = server.validate_result({'summary': unknown, 'insights': [], 'suggestions': []}, fixture())
             self.assertTrue(filtered['omittedNumericText'])
             self.assertNotIn(unknown, json.dumps(filtered, ensure_ascii=False))
@@ -152,6 +171,53 @@ process.stdout.write(JSON.stringify(questions.map(q => P.packet(book, '2026-09',
         self.assertTrue(partial['omittedNumericText'])
         with self.assertRaises(server.UserError):
             server.validate_result({'summary': '餐饮值得留意', 'insights': [{'factId': 'F99', 'explanation': '检查。'}], 'suggestions': []}, fixture())
+
+    def test_recovery_insights_must_preserve_the_signed_cited_amount(self):
+        payload = fixture()
+        payload['data']['facts'][0]['value'] = -10000
+        payload['data']['periods'][0].update(income=0, expense=-10000, balance=10000, count=1,
+                                             categories=[{'category':'购物消费','amount':-10000,'count':1}])
+        explanations = ['净支出100元', '净支出−100.00元', '净支出-¥100', '净支出80元']
+        result = server.validate_result({'summary':'本月有回款', 'suggestions':[],
+            'insights':[{'factId':'F0', 'explanation':s} for s in explanations]}, payload)
+        self.assertEqual([i['explanation'] for i in result['insights']], explanations[1:3])
+        self.assertTrue(result['omittedNumericText'])
+
+    def test_transaction_counts_are_not_calendar_days(self):
+        payload = fixture()
+        payload['data']['periods'][0]['days'] = 30
+        payload['data']['facts'][0].update(metric='count', value=2, unit='count')
+        payload['data']['facts'].append(dict(payload['data']['facts'][0],id='F1',value=7))
+        result = server.validate_result({'summary':'本期30天', 'suggestions':[], 'insights':[
+            {'factId':'F0','explanation':s} for s in ['本期共30笔','本期共７笔','本期共2笔','共２天']
+        ]}, payload)
+        self.assertEqual(result['summary'],'本期30天')
+        self.assertEqual(result['insights'],[{'factId':'F0','explanation':'本期共2笔'}])
+
+    def test_invalid_model_schema_is_an_upstream_error(self):
+        payload = {'task':'categorize', 'data':{'candidates':[{'id':'T0','typeHint':'expense'}]}}
+        for fields in [{}, {'category':'未知'}]:
+            with self.assertRaises(server.UserError) as failed:
+                server.validate_result({'items':[{'id':'T0','type':'expense', **fields}]}, payload)
+            self.assertEqual((failed.exception.status, failed.exception.code), (502,'AI_RESPONSE'))
+
+    def test_do_not_replace_unreadable_config_when_changing_model(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(server, 'CONFIG', Path(directory) / 'test.json'):
+            previous = '{"apiKey":"fake-test-only"}'
+            server.CONFIG.write_text(previous)
+            with patch.object(Path, 'read_text', side_effect=PermissionError), self.assertRaises(server.UserError):
+                server.save_config({'model':'deepseek-flash'})
+            self.assertEqual(server.CONFIG.read_text(), previous)
+
+    def test_damaged_excel_sheet_gets_an_import_error(self):
+        handler = self.handler({'file':'YWJj'})
+        handler.path = '/api/import-xlsx'
+        replies = []
+        handler.reply = lambda payload, status=200: replies.append((payload,status))
+        with patch.object(server, 'read_xlsx', side_effect=server.zipfile.BadZipFile('CRC')):
+            handler.do_POST()
+        self.assertEqual(replies[0][1],400)
+        self.assertIn('表格', replies[0][0]['error'])
 
     def test_key_stored_with_restrictive_permissions(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(server, 'CONFIG', Path(directory) / 'secret' / 'deepseek.json'), patch.dict(os.environ, {}, clear=True):
