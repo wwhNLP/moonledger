@@ -12,8 +12,8 @@ const expense=(id,amount,extra={})=>({id,date:'2026-05-01',type:'expense',amount
 
 // Drive the real dialog event handlers with in-memory controls. Browser layout,
 // file selection and persistence are outside the scope of these tests.
-function fixture(entries=[]){
-  const controls=new Map(),state={mode:'own',month:'2026-06'};
+function fixture(entries=[],{mode='own',switchFails=false,writeLock}={}){
+  const controls=new Map(),state={mode,month:'2026-06'};
   let ledger=L.validateBook({entries});
   let saved;
   let checkedType='expense';
@@ -27,15 +27,25 @@ function fixture(entries=[]){
     return {
       dataset:{},value:'',innerHTML:'',textContent:'',get options(){return this.innerHTML.match(/<option/g)||[];},
       classList:{add(){},remove(){}},querySelector:$,querySelectorAll:()=>[],
-      setAttribute(){},insertAdjacentHTML(){},replaceChildren(){},focus(){},
+      setAttribute(){},insertAdjacentHTML(){},replaceChildren(){},focus(){this.focused=true;},
       prepend(child){this.firstChild=child;},
       showModal(){this.open=true;},close(){this.open=false;},
       addEventListener(name,fn){listeners.set(name,fn);},
-      emit(name,target){return listeners.get(name)({target});}
+      emit(name,target,details={}){return listeners.get(name)({target,...details});}
     };
   }
+  const related=$('#entry-related');
+  let optionsMarkup='';
+  Object.defineProperty(related,'innerHTML',{
+    get:()=>optionsMarkup,
+    set(markup){
+      optionsMarkup=markup;
+      const options=[...markup.matchAll(/<option value="([^"]*)"(.*?)>/g)];
+      this.value=(options.find(m=>m[2].includes('selected'))||options[0])?.[1]||'';
+    }
+  });
   for(const type of ['income','expense']){
-    Object.defineProperty($(`#entry-form input[value="${type}"]`),'checked',{
+    Object.defineProperty($(`#entry-form input[name="type"][value="${type}"]`),'checked',{
       get:()=>checkedType===type,
       set:value=>{if(value)checkedType=type;}
     });
@@ -46,13 +56,22 @@ function fixture(entries=[]){
   const window={MoonFeatures:F};
   vm.runInNewContext(script,{
     document,window,state,L,$,titles:{},icon:()=>'',TextDecoder,fmt:n=>(n/100).toFixed(2),
+    monthLabel:key=>key,compact:n=>String(n/100),catIcon:()=>'',
     book:()=>ledger,
     populateCategories(type,category){
       const categories=L.categories[window.MoonFeaturesUI.entryCategoryType(type)];
       $('#entry-category').value=categories.includes(category)?category:categories[0];
     },
     render(){},setView(){},esc:s=>String(s).replaceAll('<','&lt;'),
-    commit:async next=>{saved=next;return true;},
+    setMode:async mode=>{if(!switchFails)state.mode=mode;},
+    commit:async(next,message,options={})=>{
+      if(writeLock){
+        await writeLock;
+        if(options.expectedMode&&state.mode!==options.expectedMode)throw Error('账本已切换');
+        if(options.replace&&JSON.stringify(options.expectedBook)!==JSON.stringify(ledger))throw Error('账本已更新');
+      }
+      saved=next;return true;
+    },
     openEntry(){window.MoonFeaturesUI.populateEntry();}
   });
   const dialog=$('#smart-import-dialog'),preview=$('#smart-import-preview');
@@ -69,6 +88,7 @@ function fixture(entries=[]){
     reload:next=>{ledger=L.validateBook({entries:next});},
     load:files=>window.MoonFeaturesUI.handleImportFile(files),
     save(){
+      assert.match(preview.innerHTML,/data-feature="commit-import"/);
       assert.equal($('[data-feature="commit-import"]').disabled,false);
       return click({feature:'commit-import'});
     },
@@ -190,6 +210,17 @@ test('old expenses are searchable in the preview and included when opening a pen
   search.emit('input',search);
   assert.match(f.$('#entry-related').innerHTML,/value="later509"/);
   assert.doesNotMatch(f.$('#entry-related').innerHTML,/value="later0"/);
+  assert.equal(f.editor.entryExtras().relatedId,'old');
+  let prevented=0;
+  const enter={key:'Enter',preventDefault(){prevented++;}};
+  search.emit('keydown',search,{...enter,isComposing:true});
+  search.emit('keydown',search,{...enter,keyCode:229});
+  assert.equal(prevented,0);
+  assert.ok(!f.$('#entry-related').focused);
+  search.emit('keydown',search,enter);
+  assert.equal(prevented,1);
+  assert.equal(f.$('#entry-related').focused,true);
+  assert.equal(f.editor.entryExtras().relatedId,'old');
 });
 
 test('separate same-amount refunds without times require review and explicit selection',async()=>{
@@ -199,7 +230,7 @@ test('separate same-amount refunds without times require review and explicit sel
   await f.load(file([header,row,row].join('\n')));
   assert.equal(f.error(),'');
   assert.equal(f.count(),'确认导入 0 笔');
-  assert.match(f.result(),/缺少精确时间/);
+  assert.match(f.result(),/精确时间/);
   f.change(0,'importSelect',true);
   f.change(1,'importSelect',true);
   await f.save();
@@ -294,15 +325,15 @@ test('returning from recovery mode restores the original direction, category and
   for(const [type,category] of [['expense','交通出行'],['income','兼职收入']]){
     const pendingReimbursement=type==='expense';
     f.editor.populateEntry({type,category,pendingReimbursement});
-    f.$(`#entry-form input[value="${type}"]`).checked=true;
+    f.$(`#entry-form input[name="type"][value="${type}"]`).checked=true;
     f.$('#entry-category').value=category;
     switchKind('refund');
-    assert.equal(f.$('#entry-form input[value="income"]').checked,true);
+    assert.equal(f.$('#entry-form input[name="type"][value="income"]').checked,true);
     f.$('#entry-category').value='医疗健康';
     switchKind('reimbursement');
     assert.equal(f.$('#entry-category').value,'医疗健康');
     switchKind('normal');
-    assert.equal(f.$(`#entry-form input[value="${type}"]`).checked,true);
+    assert.equal(f.$(`#entry-form input[name="type"][value="${type}"]`).checked,true);
     assert.equal(f.$('#entry-category').value,category);
     assert.equal(f.editor.entryExtras().pendingReimbursement,pendingReimbursement);
   }
@@ -400,4 +431,105 @@ test('existing and newly selected recoveries share one limit during bulk selecti
   await f.save();
   assert.deepEqual(Array.from(f.saved().entries,e=>e.id),['original','old','one','two']);
   assert.equal(F.remaining(f.saved(),'original'),0);
+});
+
+test('a queued import cannot overwrite a changed destination or duplicate a concurrent CSV import',async()=>{
+  const text='日期,类型,分类,金额,备注\n2026-06-01,支出,餐饮美食,28,午餐';
+  for(const change of ['mode','book','unrelated']){
+    let release;
+    const writeLock=new Promise(resolve=>{release=resolve;});
+    const f=fixture([],{writeLock});
+    await f.load(file(text));
+    assert.match(f.result(),/通用账单/);
+    const save=f.save();
+    assert.equal(f.count(),'正在保存…');
+    if(change==='mode')f.state.mode='demo';
+    if(change==='book')f.reload(L.importCSV(text));
+    if(change==='unrelated')f.reload([]);
+    release();
+    await save;
+    if(change==='unrelated')assert.equal(f.saved().entries.length,1);
+    else{
+      assert.equal(f.saved(),undefined);
+      assert.match(f.error(),/切换|更新/);
+    }
+  }
+});
+
+test('a monthly occurrence is blocked both in the saved book and across files, without blocking other rows',async()=>{
+  const plan={templateId:'fixed',templateMonth:'2026-05'};
+  const current=expense('replacement',3200,plan),old=expense('stale',4200,plan);
+  for(const alreadyPosted of [true,false]){
+    const f=fixture(alreadyPosted?[current]:[]);
+    const files=[file(L.exportCSV([old,expense('manual',1000)]))];
+    if(!alreadyPosted)files.unshift(file(L.exportCSV([current])));
+    await f.load(files);
+    await f.click({importFilter:'duplicate'});
+    assert.match(f.result(),/同一固定账单/);
+    assert.match(f.result(),/<strong>stale<\/strong>/);
+    await f.click({feature:'select-safe-import'});
+    await f.save();
+    assert.deepEqual(Array.from(f.saved().entries,e=>e.id),['replacement','manual']);
+  }
+});
+
+test('preview category search follows the linked original, including edits',async()=>{
+  const f=fixture();
+  await f.load(file(L.exportCSV([expense('purchase',2000),returned('back','purchase',300)])));
+  f.change(0,'importCategory','居家生活');
+  const query=f.$('#imp-query');
+  query.value='居家生活';
+  query.emit('input',query);
+  assert.match(f.result(),/data-row="0"/);
+  assert.match(f.result(),/data-row="1"/);
+  query.value='餐饮美食';
+  query.emit('input',query);
+  assert.match(f.result(),/没有符合条件/);
+  await f.save();
+  assert.equal(f.saved().entries[1].category,'居家生活');
+});
+
+test('switching from the demo preserves pasted statements whether or not the switch succeeds',async()=>{
+  for(const switchFails of [false,true]){
+    const f=fixture([],{mode:'demo',switchFails});
+    f.$('#import-paste').value='日期,类型,分类,金额,备注\n2026-06-01,支出,餐饮美食,28,午餐';
+    f.$('#imp-paste-area').open=true;
+    await f.click({feature:'own-import'});
+    assert.equal(f.state.mode,switchFails?'demo':'own');
+    assert.equal(f.$('#imp-paste-area').open,true);
+    assert.match(f.$('#import-paste').value,/午餐/);
+    if(switchFails)assert.match(f.error(),/切换账本失败/);
+  }
+});
+
+test('linked refunds and reimbursements use the original category until unlinked or changed to normal',()=>{
+  const payment=expense('income',1500,{category:'医疗健康'});
+  const f=fixture([payment]);
+  const category=f.$('#entry-category'),original=f.$('#entry-related'),kind=f.$('#entry-kind');
+  original.id='entry-related';
+  kind.id='entry-kind';
+  for(const type of ['refund','reimbursement']){
+    f.editor.populateEntry(returned('r',payment.id,500,type));
+    assert.equal(category.disabled,true);
+    original.value='';
+    f.document.emit('change',original);
+    assert.equal(category.disabled,false);
+    original.value=payment.id;
+    f.document.emit('change',original);
+    assert.equal(category.disabled,true);
+    assert.equal(category.value,'医疗健康');
+    kind.value='normal';
+    f.document.emit('change',kind);
+    assert.equal(category.disabled,false);
+  }
+  f.editor.populateEntry(payment);
+  assert.equal(category.disabled,false);
+});
+
+test('calendar shows income and recovered payments separately on the same day',()=>{
+  const f=fixture([expense('p',3000),returned('refund','p',500),
+    expense('salary',123456,{date:'2026-06-01',type:'income',category:'工资薪酬'})]);
+  const firstDay=f.editor.views.calendar().split('data-calendar-date="2026-06-01"')[1].split('</button>')[0];
+  assert.match(firstDay,/<small>\+5<span> 收回<\/span><\/small>/);
+  assert.match(firstDay,/<small>\+1234\.56<span> 收入<\/span><\/small>/);
 });

@@ -26,7 +26,7 @@
     if(!ui.calendarDate.startsWith(month))ui.calendarDate=month===today.slice(0,7)?today:L.forMonth(book(),month).map(e=>e.date).sort().at(-1)||`${month}-01`;
     const daily=Array.from({length:days},(_,i)=>{const date=`${month}-${String(i+1).padStart(2,'0')}`,rows=book().entries.filter(e=>e.date===date),gross=rows.filter(e=>e.type==='expense'&&!e.kind).reduce((s,e)=>s+e.amount,0),recovered=rows.filter(e=>['refund','reimbursement'].includes(e.kind)).reduce((s,e)=>s+e.amount,0),income=rows.filter(e=>e.type==='income'&&!e.kind).reduce((s,e)=>s+e.amount,0);return{date,rows,gross,recovered,income};});
     const max=Math.max(1,...daily.map(d=>d.gross)),selected=daily.find(d=>d.date===ui.calendarDate),s=L.summarize(book(),month);
-    return `<div class="calendar-layout"><section class="panel calendar-panel"><div class="panel-heading"><div><h2>${monthLabel(month)}</h2><p class="panel-subtitle">颜色越深，当天消费越多。收回款项另列</p></div><span class="tag">${s.count} 笔记录</span></div><div class="calendar-week">${['一','二','三','四','五','六','日'].map(d=>`<span>${d}</span>`).join('')}</div><div class="calendar-grid">${'<span class="calendar-blank"></span>'.repeat(offset)}${daily.map((d,i)=>`<button class="calendar-day ${d.date===ui.calendarDate?'selected':''} ${d.date===today?'today':''}" style="--heat:${d.gross?0.06+d.gross/max*0.21:0}" data-calendar-date="${d.date}" ${d.date===today?'aria-current="date"':''} aria-label="${d.date}，消费 ${fmt(d.gross)} 元，收回 ${fmt(d.recovered)} 元，收入 ${fmt(d.income)} 元，${d.rows.length} 笔"><span>${i+1}</span>${d.gross?`<strong>−${calendarAmount(d.gross)}</strong>`:'<strong class="calendar-zero">—</strong>'}${d.recovered?`<small>+${calendarAmount(d.recovered)}<span> 收回</span></small>`:d.income?`<small>+${calendarAmount(d.income)}<span> 收入</span></small>`:''}</button>`).join('')}</div><div class="calendar-legend"><span>消费少</span><i></i><i></i><i></i><i></i><span>消费多</span></div></section><section class="panel day-panel"><div class="panel-heading"><div><h2>${selected.date.slice(5).replace('-',' 月 ')} 日</h2><p class="panel-subtitle">净支出 ¥${fmt(selected.gross-selected.recovered)} · ${selected.rows.length} 笔</p>${selected.rows.length?`<p class="panel-subtitle">消费 ¥${fmt(selected.gross)} · 收回 ¥${fmt(selected.recovered)} · 收入 ¥${fmt(selected.income)}</p>`:''}</div></div><div class="day-records">${selected.rows.length?selected.rows.map(e=>recordLine(e,`<button class="icon-button" data-edit="${esc(e.id)}" aria-label="编辑 ${esc(e.note||e.category)}">${icon('edit')}</button>`)).join(''):empty('这一天还没有记录','点击另一个日期，或记下今天的日常。')}</div><button class="button secondary calendar-add" data-feature="calendar-add">${icon('plus')}记在这一天</button></section></div>${note('内部转账保留在当天明细中，不计入消费、收入或预算。退款和报销按实际到账日冲减支出。')}`;
+    return `<div class="calendar-layout"><section class="panel calendar-panel"><div class="panel-heading"><div><h2>${monthLabel(month)}</h2><p class="panel-subtitle">颜色越深，当天消费越多。收回款项另列</p></div><span class="tag">${s.count} 笔记录</span></div><div class="calendar-week">${['一','二','三','四','五','六','日'].map(d=>`<span>${d}</span>`).join('')}</div><div class="calendar-grid">${'<span class="calendar-blank"></span>'.repeat(offset)}${daily.map((d,i)=>`<button class="calendar-day ${d.date===ui.calendarDate?'selected':''} ${d.date===today?'today':''}" style="--heat:${d.gross?0.06+d.gross/max*0.21:0}" data-calendar-date="${d.date}" ${d.date===today?'aria-current="date"':''} aria-label="${d.date}，消费 ${fmt(d.gross)} 元，收回 ${fmt(d.recovered)} 元，收入 ${fmt(d.income)} 元，${d.rows.length} 笔"><span>${i+1}</span>${d.gross?`<strong>−${calendarAmount(d.gross)}</strong>`:'<strong class="calendar-zero">—</strong>'}${d.recovered?`<small>+${calendarAmount(d.recovered)}<span> 收回</span></small>`:''}${d.income?`<small>+${calendarAmount(d.income)}<span> 收入</span></small>`:''}</button>`).join('')}</div><div class="calendar-legend"><span>消费少</span><i></i><i></i><i></i><i></i><span>消费多</span></div></section><section class="panel day-panel"><div class="panel-heading"><div><h2>${selected.date.slice(5).replace('-',' 月 ')} 日</h2><p class="panel-subtitle">净支出 ¥${fmt(selected.gross-selected.recovered)} · ${selected.rows.length} 笔</p>${selected.rows.length?`<p class="panel-subtitle">消费 ¥${fmt(selected.gross)} · 收回 ¥${fmt(selected.recovered)} · 收入 ¥${fmt(selected.income)}</p>`:''}</div></div><div class="day-records">${selected.rows.length?selected.rows.map(e=>recordLine(e,`<button class="icon-button" data-edit="${esc(e.id)}" aria-label="编辑 ${esc(e.note||e.category)}">${icon('edit')}</button>`)).join(''):empty('这一天还没有记录','点击另一个日期，或记下今天的日常。')}</div><button class="button secondary calendar-add" data-feature="calendar-add">${icon('plus')}记在这一天</button></section></div>${note('内部转账保留在当天明细中，不计入消费、收入或预算。退款和报销按实际到账日冲减支出。')}`;
   }
   function annualView(){
     const year=state.month.slice(0,4),s=F.yearSummary(book(),year),max=Math.max(1,...s.rows.flatMap(r=>[r.income,Math.abs(r.expense)])),positive=Math.max(1,...s.categories.map(c=>Math.abs(c.amount)));
@@ -60,6 +60,11 @@
   entrySearch.addEventListener('input',()=>{
     $('#entry-related').innerHTML=recoveryOptions($('#entry-related').value,$('#entry-id').value,entrySearch.value);
   });
+  entrySearch.addEventListener('keydown',event=>{
+    if(event.key!=='Enter'||event.isComposing||event.keyCode===229)return;
+    event.preventDefault();
+    $('#entry-related').focus();
+  });
   function matchesExpense(e,query){
     return !query||`${e.date} ${e.note} ${e.category} ${(e.amount/100).toFixed(2)} ${e.sourceId||''}`.toLowerCase().includes(query);
   }
@@ -84,17 +89,18 @@
       beforeRecovery={type,category,pending:$('#entry-pending').checked};
     }else if(!recovery&&wasRecovery&&beforeRecovery){
       ({type,category}=beforeRecovery);
-      $(`#entry-form input[value="${type}"]`).checked=true;
+      $(`#entry-form input[name="type"][value="${type}"]`).checked=true;
       $('#entry-pending').checked=beforeRecovery.pending;
       beforeRecovery=null;
     }
     if(recovery){
-      $('#entry-form input[value="income"]').checked=true;
+      $('#entry-form input[name="type"][value="income"]').checked=true;
       if(!$('#entry-related').options.length)$('#entry-related').innerHTML=recoveryOptions('',$('#entry-id').value);
       const relatedId=$('#entry-related').value;
       if(relatedId)category=book().entries.find(e=>e.id===relatedId)?.category||category;
     }
-    $('#entry-form input[value="expense"]').disabled=recovery;
+    $('#entry-form input[name="type"][value="expense"]').disabled=recovery;
+    $('#entry-category').disabled=recovery&&!!$('#entry-related').value;
     $('#entry-relation-area').hidden=!recovery;
     $('#entry-pending-label').hidden=kind!=='normal'||type!=='expense';
     if(kind!=='normal'||type!=='expense')$('#entry-pending').checked=false;
@@ -106,10 +112,11 @@
     $('#entry-kind').value=entry?.kind||'normal';$('#entry-pending').checked=Boolean(entry?.pendingReimbursement);
     const recovery=['refund','reimbursement'].includes(entry?.kind);
     $('#entry-related').innerHTML=recovery?recoveryOptions(entry.relatedId||'',entry.id):'';
-    $('#entry-form input[value="expense"]').disabled=recovery;
+    $('#entry-category').disabled=recovery&&!!$('#entry-related').value;
+    $('#entry-form input[name="type"][value="expense"]').disabled=recovery;
     $('#entry-relation-area').hidden=!recovery;$('#entry-pending-label').hidden=Boolean(entry?.kind)||(entry?.type||'expense')!=='expense';
   }
-  function entryExtras(){const kind=$('#entry-kind').value;return {kind:kind==='normal'?undefined:kind,relatedId:['refund','reimbursement'].includes(kind)?$('#entry-related').value:undefined,pendingReimbursement:kind==='normal'&&$('#entry-form input[value="expense"]').checked&&$('#entry-pending').checked};}
+  function entryExtras(){const kind=$('#entry-kind').value;return {kind:kind==='normal'?undefined:kind,relatedId:['refund','reimbursement'].includes(kind)?$('#entry-related').value:undefined,pendingReimbursement:kind==='normal'&&$('#entry-form input[name="type"][value="expense"]').checked&&$('#entry-pending').checked};}
   function entryBadge(e){return e.kind?`<small class="entry-kind-badge">${F.kindNames[e.kind]}</small>`:e.pendingReimbursement?'<small class="entry-kind-badge">待报销</small>':e.templateId?'<small class="entry-kind-badge">固定账单</small>':'';}
   window.MoonFeaturesUI={views:{tools:toolsView,calendar:calendarView,annual:annualView,budget:budgetView,recurring:recurringView,duplicates:duplicatesView,claims:claimsView},populateEntry,entryExtras,entryBadge,entryCategoryType:type=>['refund','reimbursement'].includes($('#entry-kind').value)?'expense':type,openImport,handleImportFile};
 
@@ -156,7 +163,7 @@
     <p id="smart-import-error" role="alert"></p>`;
   document.body.appendChild(importDialog);
   const picker=$('#imp-start'),previewPane=$('#smart-import-preview'),importError=$('#smart-import-error');
-  const providers={wechat:'微信支付',alipay:'支付宝',csv:'月见 CSV'};
+  const providers={wechat:'微信支付',alipay:'支付宝',csv:'通用账单'};
   const entryKinds={expense:'普通支出',income:'普通收入',refund:'退款到账',reimbursement:'报销到账',transfer:'内部转账'};
   const importLimit=10*1024*1024;
   const pageSize=20;
@@ -172,7 +179,7 @@
       ?`<p>在「数据与备份」中导出当月 CSV。也可以按模板填写日期、类型、分类、金额和备注。</p><button class="text-button" data-action="download-template">${icon('download')}下载 CSV 模板</button>`
       :`<p>${steps[source]}选「用于个人对账」，设置时间范围并提交申请。</p><p>收到邮件后先解压，直接导入原始表格。用 Excel 另存可能会改变交易号。</p>`;
   }
-  function resetImport(){
+  function resetImport(keepPaste=false){
     ui.import=null;
     ui.importMode=state.mode;
     ui.importPage=1;
@@ -185,8 +192,10 @@
     $('#smart-import-title').textContent='导入账单';
     $('#imp-target').innerHTML=bookName()+(state.mode==='demo'?' <button class="text-button" data-feature="own-import">切换到我的账本</button>':'');
     $('#smart-import-file').value='';
-    $('#import-paste').value='';
-    $('#imp-paste-area').open=false;
+    if(!keepPaste){
+      $('#import-paste').value='';
+      $('#imp-paste-area').open=false;
+    }
     showGuide('wechat');
   }
   function openImport(){
@@ -249,10 +258,7 @@
       ui.import=F.markDuplicates(merged,book());
       showPreview();
     }catch(error){
-      const pasted=$('#import-paste').value,opened=$('#imp-paste-area').open;
-      resetImport();
-      $('#import-paste').value=pasted;
-      $('#imp-paste-area').open=opened;
+      resetImport(true);
       importError.textContent=error.message||'文件读取失败，请检查格式。';
     }finally{
       ui.importBusy=false;
@@ -353,6 +359,19 @@
     const preview=ui.import;
     preview.filter='all';
     preview.base=book();
+    // A regenerated recurring payment can have a new ID and a new amount.
+    // Treat its template and month as a single occurrence across all files.
+    const occurrenceKey=e=>JSON.stringify([e.templateId,e.templateMonth]);
+    const occurrences=new Set(preview.base.entries.filter(e=>e.templateId).map(occurrenceKey));
+    for(const row of preview.rows){
+      if(row.duplicate||!row.entry.templateId)continue;
+      const key=occurrenceKey(row.entry);
+      if(occurrences.has(key)){
+        row.duplicate=true;
+        row.selected=false;
+        row.warning='同一固定账单在该月已有记录，请核对';
+      }else occurrences.add(key);
+    }
     refreshLookup();
     remapRecoveries(preview);
     preview.recovered=new Map();
@@ -383,7 +402,7 @@
       <div id="imp-stats" aria-live="polite"></div>
       <div class="imp-filters">
         <div id="imp-tabs" role="group" aria-label="筛选导入记录"></div>
-        <label class="imp-search">${icon('search')}<input type="search" id="imp-query" aria-label="搜索商户、日期或备注" placeholder="商户、日期或备注"></label>
+        <label class="imp-search">${icon('search')}<input type="search" id="imp-query" aria-label="搜索商户、日期、分类或备注" placeholder="商户、日期、分类或备注"></label>
       </div>
       <div id="imp-results"></div>
       <div id="imp-batch" hidden></div>
@@ -486,7 +505,11 @@
     const focusKey=active?.getAttribute('aria-label');
     const query=$('#imp-query').value.trim().toLowerCase(),filter=preview.filter;
     const matches=[],counts={all:0,review:0,unknown:0,duplicate:0,selected:0,errors:0};
-    const search=row=>!query||`${row.entry?.note||''} ${row.merchant||''} ${row.entry?.date||''} ${row.entry?.category||''} ${row.file.name} ${row.message||''}`.toLowerCase().includes(query);
+    const search=row=>{
+      if(!query)return true;
+      const category=preview.originals.get(row.entry?.relatedId)?.category||row.entry?.category;
+      return `${row.entry?.note||''} ${row.merchant||''} ${row.entry?.date||''} ${category||''} ${row.file.name} ${row.message||''}`.toLowerCase().includes(query);
+    };
     for(const row of preview.rows){
       if(!search(row))continue;
       counts.all++;
@@ -707,7 +730,10 @@
     importDialog.querySelector('.close-dialog').disabled=true;
     updateSummary();
     try{
-      if(!await commit(next,`已导入 ${additions.length} 笔账单`))throw Error($('#toast').textContent||'保存失败，请重试。');
+      // Check this exact preview again inside the write lock. Independently
+      // parsed five-column CSVs have random IDs and cannot be safely merged.
+      const options={replace:true,expectedBook:base,expectedMode:ui.importMode};
+      if(!await commit(next,`已导入 ${additions.length} 笔账单`,options))throw Error($('#toast').textContent||'保存失败，请重试。');
       importDialog.close();
       state.month=additions.reduce((last,e)=>e.date>last?e.date:last,'').slice(0,7);
       setView('transactions');
@@ -729,7 +755,7 @@
       picker.inert=true;
       try{
         await setMode('own');
-        resetImport();
+        resetImport(true);
         if(state.mode!=='own')importError.textContent=$('#toast').textContent||'切换账本失败。';
       }finally{ui.importBusy=false;picker.inert=false;}
       return;
@@ -783,7 +809,11 @@
       populateCategories($('#entry-form input[name="type"]:checked').value,category);
     }
     if(el.name==='type'){refreshEntryExtras();}
-    if(el.id==='entry-related'&&el.value){const original=book().entries.find(e=>e.id===el.value);if(original)$('#entry-category').value=original.category;}
+    if(el.id==='entry-related'){
+      const original=book().entries.find(e=>e.id===el.value);
+      $('#entry-category').disabled=!!original;
+      if(original)$('#entry-category').value=original.category;
+    }
     if(el.id==='template-type')templateCategories();
     if(el.id==='annual-year'){const year=Number(el.value);if(!Number.isInteger(year)||year<1900||year>2100){toast('年份须为 1900—2100。');return;}setMonth(`${year}-${state.month.slice(5)}`);}
   });

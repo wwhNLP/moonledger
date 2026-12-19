@@ -118,38 +118,6 @@
 .claims-summary p{font-size:14px;line-height:1.8;color:#707791}
 .recoveries-panel{margin-top:24px}
 .recoveries-panel .panel-heading{padding-bottom:20px}
-.smart-import-dialog{width:min(1180px,calc(100vw - 40px));padding:30px}
-.import-local-note{display:flex;align-items:center;gap:9px;padding:13px 16px;background:#f2f2fd;color:#707791;border-radius:9px;font-size:14px;line-height:1.8}
-.import-picker{display:flex;align-items:center;justify-content:space-between;gap:20px;margin:25px 0 12px}
-.import-picker strong{font-size:16px}
-.import-picker p{font-size:13px;line-height:1.8;margin-top:7px;color:#707791}
-.import-paste{margin:20px 0;font-size:14px;color:#707791}
-.import-paste>summary{cursor:pointer}
-.import-paste .field{margin:16px 0 10px}
-.import-paste textarea{width:100%;padding:12px;border:1px solid #e2e4f0;border-radius:8px;font:13px/1.8 monospace;color:#5b627e;resize:vertical}
-.import-summary{display:flex;align-items:center;justify-content:space-between;gap:18px;border-top:1px solid #f2f2fd;padding-top:22px;margin:25px 0 18px}
-.import-summary h3{font-size:22px;margin:8px 0}
-.import-summary p{font-size:14px;color:#707791}
-.import-table-wrap{overflow:auto;border:1px solid #f2f2fd;border-radius:10px;max-height:480px}
-.import-preview-table{min-width:870px;white-space:normal}
-.import-preview-table th{position:sticky;top:0;background:#f2f2fd;z-index:1}
-.import-preview-table td,.import-preview-table th{padding:12px;font-size:13px}
-.import-preview-table td:nth-child(2){width:140px;white-space:nowrap}
-.import-preview-table td:nth-child(3){width:260px;min-width:180px;overflow-wrap:anywhere}
-.import-preview-table td:nth-child(6){width:120px}
-.import-preview-table strong{font-weight:500;color:#5b627e}
-.import-preview-table small{display:block;font-size:12px;line-height:1.8;margin-top:6px;color:#707791}
-.import-preview-table .import-warning{color:#ad8253}
-.import-preview-table select,.import-preview-table input[type=number]{border:1px solid #e2e4f0;border-radius:6px;padding:8px 5px;background:#fff;color:#5b627e;font-size:13px;max-width:130px;width:100%}
-.import-preview-table input[type=checkbox]{width:16px;height:16px;accent-color:#5b627e}
-.import-preview-table .import-related-label{margin:12px 0 0;font-size:12px}
-.import-related-label select{max-width:230px}
-.import-review-row{background:#fffaf0}
-.import-pagination{display:flex;align-items:center;justify-content:center;gap:20px;margin:17px 0;font-size:13px;color:#707791}
-.import-errors{font-size:13px;line-height:1.9;color:#ac7552;padding:15px 0}
-.import-errors summary{cursor:pointer}
-.import-confirm-bar{display:flex;align-items:center;justify-content:space-between;gap:20px;border-top:1px solid #e2e4f0;padding-top:20px;margin-top:20px}
-.import-confirm-bar p{font-size:13px;color:#707791;line-height:1.8}
 .feature-tiles button:focus-visible,.calendar-day:focus-visible,.annual-month:focus-visible{outline:2px solid #424766;outline-offset:3px}
 
 @media(max-width:1250px){.feature-tiles{gap:15px}
@@ -201,12 +169,6 @@
 .calendar-day strong{font-size:12px}
 .calendar-day small span{display:block}
 .calendar-day.today>span:after{content:'';display:inline-block;vertical-align:middle;width:6px;height:6px;border-radius:50%;background:var(--accent)}
-.smart-import-dialog{padding:24px 20px}
-.import-picker{align-items:flex-start;flex-wrap:wrap}
-.import-confirm-bar{flex-wrap:wrap}
-.import-confirm-bar .button{margin-left:auto}
-.import-local-note{font-size:13px}
-.import-summary{align-items:flex-start;flex-wrap:wrap}
 }
 
 @media(max-width:480px){.sidebar{overflow:visible}
@@ -245,16 +207,11 @@
 .feature-record-label strong{font-size:13px}
 .feature-money{font-size:14px}
 .claims-summary h2 strong{font-size:28px}
-.smart-import-dialog{width:calc(100vw - 24px);padding:23px 18px}
-.import-summary h3{font-size:20px}
-.import-pagination{gap:13px}
-.import-confirm-bar .button{width:100%;justify-content:center}
 .category-budget-name>span:last-child{font-size:12px}
 .budget-alerts{font-size:13px}
 }
 
 
 @media(max-width:480px){.calendar-day strong,.calendar-day small,.annual-month{font-size:12px}
-.calendar-day{height:90px}
 .feature-tile>span:not(.feature-tile-icon){font-size:13px}
 }
