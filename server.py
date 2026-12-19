@@ -356,7 +356,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.reply({'error': error.message, 'code': error.code, 'csrfToken': CSRF_TOKEN}, error.status)
         if self.path.startswith('/api/'):
             return self.reply({'error': '接口不存在。'}, 404)
-        if self.path.split('?')[0] not in ['/', '/index.html', '/styles.css', '/ledger.js', '/app.js', '/privacy.js', '/ai.js', '/ai.css', '/features-core.js', '/features-ui.js', '/features.css', '/chat-core.js', '/chat.js', '/chat.css']:
+        if self.path.split('?')[0] not in ['/', '/index.html', '/styles.css', '/import.css', '/xlsx.js', '/ledger.js', '/app.js', '/privacy.js', '/ai.js', '/ai.css', '/features-core.js', '/features-ui.js', '/features.css', '/chat-core.js', '/chat.js', '/chat.css']:
             return self.reply({'error': '文件不存在。'}, 404)
         super().do_GET()
 

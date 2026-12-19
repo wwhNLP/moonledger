@@ -1,0 +1,205 @@
+/* Local file picker and review. Header and totals stay in place as rows scroll. */
+#smart-import-dialog {
+  --imp-ink: #1d243c;
+  --imp-muted: #5b647b;
+  --imp-accent: #5155ce;
+  --imp-tint: #efefff;
+  --imp-line: #e2e6ef;
+  --imp-warn: #974a07;
+  width: min(36rem, calc(100vw - 2rem));
+  max-width: none;
+  max-height: 92dvh;
+  padding: 1.5rem;
+  border: 1px solid var(--imp-line);
+  background: white;
+  border-radius: 1rem;
+  color: var(--imp-ink);
+  font-size: .875rem;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 20px 76px #121b4938;
+  overscroll-behavior: contain;
+}
+#smart-import-dialog::backdrop {background: #171b3866; backdrop-filter: blur(3px)}
+#smart-import-dialog[open] {display: flex; flex-direction: column}
+#smart-import-dialog [hidden] {display: none}
+#smart-import-dialog .button {font-size: .875rem; padding: .62rem 1rem; border-radius: .55rem}
+#smart-import-dialog .primary {background: var(--imp-accent); color: white}
+#smart-import-dialog .primary:hover {background: #4144af}
+#smart-import-dialog .secondary {color: var(--imp-ink); border: 1px solid var(--imp-line)}
+#smart-import-dialog .secondary:hover {background: #f5f6fb}
+#smart-import-dialog .text-button {color: var(--imp-accent); font-size: .875rem; font-weight: 550}
+#smart-import-dialog .text-button:hover {text-decoration: underline}
+#smart-import-dialog :is(input,select,textarea) {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--imp-line);
+  background-color: white;
+  padding: .45rem .55rem;
+  color: var(--imp-ink);
+  font: inherit;
+  border-radius: .45rem;
+}
+#smart-import-dialog select {
+  appearance: none;
+  padding-right: 1.75rem;
+  text-overflow: ellipsis;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23646b81' stroke-width='1.8'%3E%3Cpath d='m5 8 5 5 5-5'/%3E%3C/svg%3E");
+  background-size: 1rem;
+  background-position: right .4rem center;
+  background-repeat: no-repeat;
+}
+#smart-import-dialog :is(select,input):disabled {background-color: #f5f6fa; color: var(--imp-muted)}
+#smart-import-dialog :focus-visible {outline: 2px solid var(--imp-accent); outline-offset: 2px}
+#smart-import-dialog summary {cursor: pointer; color: var(--imp-accent)}
+#smart-import-dialog .icon-button {color: var(--imp-muted); border-radius: .45rem}
+#smart-import-dialog .icon-button:hover {background: #f5f6fa; color: var(--imp-ink)}
+#smart-import-dialog .close-dialog .icon {width: 1.25rem; height: 1.25rem}
+.imp-header, .imp-guide, .imp-file-line, .imp-filters, #imp-footer, .imp-save, .imp-actions {
+  display: flex;
+  align-items: center;
+  gap: .85rem;
+}
+.imp-header {flex: none; margin-bottom: 1rem}
+.imp-header h2 {font-size: 1.35rem; font-weight: 650; white-space: nowrap}
+#imp-target {margin-left: auto; color: var(--imp-muted); text-align: right}
+#imp-target button {margin-left: .45rem}
+#imp-start {min-height: 0; overflow-y: auto; padding: .25rem; margin: -.25rem}
+.imp-drop {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  padding: 1.5rem 1rem;
+  gap: .25rem;
+  border: 1.5px dashed #abafe9;
+  border-radius: .8rem;
+  color: var(--imp-muted);
+  background: #f8f8ff;
+}
+.imp-drop:hover, .imp-drop.imp-dragging {background: var(--imp-tint); border-color: var(--imp-accent)}
+.imp-drop .icon {width: 1.9rem; height: 1.9rem; color: var(--imp-accent); margin-bottom: .4rem}
+.imp-drop strong {color: var(--imp-accent); font-size: 1.0625rem; font-weight: 600}
+.imp-drop small {font-size: .8125rem}
+.imp-private {display: flex; gap: .45rem; align-items: center; justify-content: center; color: var(--imp-muted); margin: .75rem 0 1.4rem}
+.imp-private .icon {width: 1.05rem; height: 1.05rem; color: var(--imp-accent); flex-shrink: 0}
+.imp-guide {justify-content: space-between; flex-wrap: wrap; gap: .6rem}
+.imp-guide strong {font-size: 1rem}
+.imp-guide [role="group"], #imp-tabs {display: flex; gap: .15rem; flex-wrap: wrap}
+.imp-guide [role="group"] {padding: .18rem; background: #f4f5f9; border-radius: .55rem}
+.imp-guide button, #imp-tabs button {font-size: .875rem; padding: .36rem .68rem; border-radius: .45rem; color: var(--imp-muted)}
+.imp-guide button[aria-pressed="true"] {color: var(--imp-accent); background: white; box-shadow: 0 1px 3px #16215420}
+#imp-tabs button:hover, #imp-tabs [aria-pressed="true"] {background: var(--imp-tint); color: #4246b8}
+#imp-tabs [aria-pressed="true"] {font-weight: 600}
+#imp-tabs [data-import-filter="errors"] {color: var(--imp-warn)}
+#imp-steps {margin: .65rem 0 1rem; line-height: 1.8; color: var(--imp-muted)}
+#imp-steps p + p {margin-top: .35rem}
+#imp-paste-area {border-top: 1px solid var(--imp-line); padding-top: .85rem}
+#smart-import-dialog #import-paste {display: block; margin: .65rem 0; resize: vertical; font-family: monospace}
+#smart-import-error {margin: 0; overflow-wrap: anywhere; color: #aa2e35}
+#smart-import-error:not(:empty) {padding: .65rem .8rem; margin-top: .75rem; background: #fff1f1; border-radius: .55rem}
+
+#smart-import-dialog.imp-wide {width: min(65rem, calc(100vw - 2rem))}
+#smart-import-preview {min-height: 0; display: flex; flex-direction: column}
+.imp-file-line {margin-bottom: .75rem; color: var(--imp-muted); align-items: start}
+.imp-file-line strong {color: var(--imp-ink); flex-shrink: 0}
+.imp-file-line > span {white-space: nowrap; overflow: hidden; text-overflow: ellipsis}
+.imp-file-line > span:last-child {margin-left: auto; flex-shrink: 0}
+.imp-file-line details {max-height: 6.25rem; overflow-y: auto; overflow-wrap: anywhere}
+#imp-stats {
+  display: grid;
+  gap: .75rem;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: .9rem 1rem;
+  background: #f6f7fc;
+  border-radius: .75rem;
+  color: var(--imp-muted);
+}
+#imp-stats strong {display: block; font-size: 1.15rem; font-weight: 650; margin-top: .18rem; color: var(--imp-ink); overflow-wrap: anywhere}
+#imp-stats > div:last-child strong {color: var(--imp-accent)}
+.imp-filters {margin: .85rem 0; flex-wrap: wrap; gap: .5rem}
+.imp-search {position: relative; flex: 1 0 11.5rem; max-width: 18rem; margin-left: auto}
+.imp-search .icon {position: absolute; width: 1rem; height: 1rem; left: .65rem; top: 50%; transform: translateY(-50%); color: var(--imp-muted)}
+#smart-import-dialog #imp-query {padding-left: 2rem}
+#imp-results {min-height: 8rem; max-height: 55dvh; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--imp-line); border-radius: .7rem}
+.imp-row {
+  display: grid;
+  grid-template-columns: 2.1rem minmax(0, 1fr) 7.6rem 7.6rem 8.4rem;
+  align-items: start;
+  gap: .7rem;
+  padding: .85rem .9rem;
+}
+.imp-row + .imp-row, .imp-failed + .imp-failed {border-top: 1px solid var(--imp-line)}
+.imp-row.imp-legend {position: sticky; top: 0; padding-block: .5rem; z-index: 1; background: #f8f9fc; color: var(--imp-muted)}
+.imp-legend span:last-child, #smart-import-dialog .imp-amount input {text-align: right}
+.imp-check {display: grid; place-items: center; cursor: pointer; min-height: 2.25rem}
+#smart-import-dialog .imp-check input {width: 1.1rem; height: 1.1rem; accent-color: var(--imp-accent); cursor: pointer}
+.imp-description, .imp-category, .imp-amount {min-width: 0}
+.imp-description {display: grid; grid-template-columns: minmax(0, 1fr); gap: .15rem; overflow-wrap: anywhere}
+.imp-description strong {font-size: .95rem; font-weight: 600}
+.imp-description span {font-size: .8125rem; color: var(--imp-muted)}
+.imp-description label {margin-top: .35rem; color: var(--imp-muted)}
+.imp-original {display: grid; grid-template-columns: minmax(0,1fr); gap: .35rem}
+.imp-warning:empty {display: none}
+.imp-description .imp-warning, .imp-amount span {color: var(--imp-warn); font-size: .875rem}
+#smart-import-dialog .imp-amount input[aria-invalid="true"] {border-color: #cc5353}
+#smart-import-dialog .imp-category button {font-size: .8125rem; margin-top: .18rem}
+.imp-row.imp-blocked {background: #fafbfc; color: var(--imp-muted)}
+.imp-blocked .imp-warning {color: var(--imp-muted)}
+.imp-empty {text-align: center; padding: 3rem .75rem; color: var(--imp-muted)}
+.imp-failed {padding: .75rem 1rem; color: var(--imp-warn); overflow-wrap: anywhere}
+.imp-pages {display: flex; align-items: center; justify-content: center; gap: .8rem; padding: .75rem; border-top: 1px solid var(--imp-line)}
+.imp-pages button {color: var(--imp-accent)}
+#smart-import-dialog #imp-page {width: 4rem; text-align: center; padding: .25rem}
+#imp-batch {display: flex; gap: .65rem; align-items: center; flex-wrap: wrap; background: var(--imp-tint); margin-top: .7rem; padding: .7rem; border-radius: .7rem}
+#imp-batch p {flex: 1 1 12rem; overflow-wrap: anywhere}
+#smart-import-dialog #imp-batch select {width: auto}
+#imp-batch small {color: var(--imp-muted); font-size: .8125rem}
+#imp-footer {padding-top: .9rem; justify-content: space-between}
+.imp-save, .imp-actions {flex-wrap: wrap}
+.imp-save {justify-content: flex-end}
+#imp-selected {color: var(--imp-muted)}
+
+@media (max-width: 52rem) {
+  #smart-import-dialog {padding: 1rem; width: min(36rem, calc(100vw - 1rem))}
+  #smart-import-dialog.imp-wide {width: calc(100vw - 1rem); max-height: 96dvh}
+  .imp-row {grid-template-columns: 1.5rem minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); gap: .55rem; padding: .7rem}
+  .imp-row.imp-legend {display: none}
+  .imp-check {min-height: 1.5rem}
+  .imp-description {grid-column: 2 / -1}
+  .imp-row [data-import-kind] {grid-column: 2}
+  .imp-search {max-width: none}
+  #imp-footer {flex-wrap: wrap; gap: .35rem}
+  .imp-save {width: 100%; justify-content: space-between}
+  #imp-stats {grid-template-columns: repeat(2,minmax(0,1fr)); padding: .6rem .8rem; gap: .4rem}
+  #imp-stats strong {margin: 0; font-size: 1rem}
+}
+@media (max-width: 34rem) {
+  #smart-import-dialog {padding: .85rem}
+  .imp-header {gap: .4rem; margin-bottom: .65rem}
+  .imp-header h2 {font-size: 1.15rem}
+  .imp-guide button, #imp-tabs button {padding: .32rem .44rem}
+  .imp-private {align-items: start}
+  .imp-private .icon {margin-top: .15rem}
+  .imp-row {grid-template-columns: 1.25rem repeat(2,minmax(0,1fr))}
+  .imp-row [data-import-kind] {grid-column: 1 / 3}
+  .imp-amount {grid-column: 1 / -1}
+  .imp-amount::before {content: '金额（元）'; display: block; margin-bottom: .2rem; color: var(--imp-muted)}
+  .imp-filters {margin: .55rem 0}
+  .imp-file-line {flex-wrap: wrap; gap: .18rem .55rem}
+  .imp-file-line > span:first-of-type:not(:last-child) {max-width: 45%}
+  #smart-import-dialog :is(select,input:not([type="checkbox"]),textarea) {font-size: 1rem}
+  #imp-selected {font-size: .8125rem}
+}
+@media (max-height: 42rem), (max-width: 34rem) {
+  #smart-import-preview {min-height: auto; display: block}
+  #imp-results {min-height: 0; max-height: none; overflow: visible; border: 0}
+  .imp-row {border: 1px solid var(--imp-line); border-radius: .6rem; margin-bottom: .5rem}
+  #imp-footer {position: sticky; bottom: -.9rem; background: white; border-top: 1px solid var(--imp-line); padding: .5rem 0; z-index: 2}
+  #imp-batch {position: sticky; bottom: 0; z-index: 3}
+  #imp-batch:not([hidden]) + #imp-footer {position: static}
+}
+
+#entry-relation-area input[type="search"] {
+  display: block; width: 100%; margin-bottom: .55rem; padding: .65rem .75rem;
+  color: var(--ink); border: 1px solid var(--line); border-radius: .5rem;
+}
