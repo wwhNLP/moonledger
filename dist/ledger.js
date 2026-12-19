@@ -1,7 +1,7 @@
 (function(root){
   'use strict';
   const categories={expense:['餐饮美食','居家生活','购物消费','交通出行','休闲娱乐','医疗健康','学习成长','其他支出'],income:['工资薪酬','兼职收入','投资收益','其他收入']};
-  const colors=['#426745','#8ba16b','#b6c999','#deb994','#e6d9b6','#8dada0','#b4bcd2','#d4c5b4'];
+  const colors=['#ff9a60','#7060e5','#4ac4af','#62a8f8','#e78cb7','#e58080','#d5a542','#aab1cb'];
   const pad=n=>String(n).padStart(2,'0');
   const localDate=(d=new Date())=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
   const monthNow=()=>localDate().slice(0,7);
@@ -63,7 +63,40 @@
   function accountingEntries(book){const byId=new Map(book.entries.map(e=>[e.id,e]));return book.entries.filter(e=>e.kind!=='transfer').map(e=>['refund','reimbursement'].includes(e.kind)?{...e,type:'expense',category:byId.get(e.relatedId)?.category||e.category,amount:-e.amount}:e);}
   function summarize(book,month){const entries=accountingEntries(book).filter(e=>e.date.slice(0,7)===month);const income=entries.filter(e=>e.type==='income').reduce((a,e)=>a+e.amount,0);const expense=entries.filter(e=>e.type==='expense').reduce((a,e)=>a+e.amount,0);return{income,expense,balance:income-expense,rate:income?((income-expense)/income*100):null,count:forMonth(book,month).length};}
   function breakdown(book,month){const rows=accountingEntries(book).filter(e=>e.date.slice(0,7)===month&&e.type==='expense');const result=categories.expense.map((name,i)=>({name,amount:rows.filter(e=>e.category===name).reduce((a,e)=>a+e.amount,0),color:colors[i]})).filter(c=>c.amount!==0).sort((a,b)=>b.amount-a.amount);const positive=result.reduce((a,c)=>a+Math.max(c.amount,0),0);return result.map(c=>({...c,percent:positive?Math.max(c.amount,0)/positive*100:0}));}
-  function demoBook(month=monthNow()) {const entries=[],budgets={};for(let i=-5;i<=0;i++){const mo=shiftMonth(month,i);budgets[mo]=1200000;const factor=[.91,1.1,.94,1.06,1.17,1][i+5];const add=(day,type,category,amount,note)=>entries.push({id:`demo-${mo}-${entries.length}`,date:`${mo}-${pad(day)}`,type,category,amount:Math.round(amount*100),note});add(5,'income','工资薪酬',[14200,18900,16400,22900,19200,18000][i+5],'每月工资');add(8,'income','兼职收入',2800+(i===-1?700:0),'设计项目尾款');add(10,'income','投资收益',680,'理财收益');add(1,'expense','居家生活',3200,'房租');add(2,'expense','居家生活',168*factor,'水电与网络');add(3,'expense','购物消费',680*factor,'换季添置');add(4,'expense','交通出行',228*factor,'地铁与打车');add(6,'expense','餐饮美食',268*factor,'周末和朋友聚餐');add(7,'expense','餐饮美食',38,'街角咖啡');add(8,'expense','休闲娱乐',196*factor,'电影与展览');add(9,'expense','购物消费',399*factor,'一双新的运动鞋');add(10,'expense','餐饮美食',156*factor,'晚餐 · 日料');add(11,'expense','餐饮美食',860*factor,'日常餐食');add(12,'expense','交通出行',32,'打车回家');if(i<0){add(18,'expense','餐饮美食',750*factor,'下半月餐食');add(22,'expense','休闲娱乐',260*factor,'周末出游');add(26,'expense','居家生活',180*factor,'日用品');}}return {entries,budgets};}
+  function demoBook(month=monthNow()) {
+    const entries=[], budgets={};
+    const lastDay=month===monthNow()?Number(localDate().slice(-2)):28;
+    for(let i=0;i<6;i++){
+      const mo=shiftMonth(month,i-5);
+      budgets[mo]=1200000;
+      const add=(day,category,amount,note,source)=>{
+        const id=`demo-${mo}-${entries.length}`;
+        const date=mo+'-'+pad(i===5?Math.min(lastDay,day):day);
+        const type=categories.income.includes(category)?'income':'expense';
+        const origin=source?{source,sourceId:id,sourceEvent:'payment'}:{};
+        entries.push({id,date,category,type,amount:Math.round(amount*100),note,...origin});
+      };
+      add(1,'居家生活',2850,'房租');
+      add(2,'购物消费',[690,1099,733,1410,865,1109][i],'换季衣物','alipay');
+      add(3,'餐饮美食',[530,896,715,960,845,883][i],'日常餐食','wechat');
+      add(4,'交通出行',[442,612,560,724,660,545][i],'通勤打车','alipay');
+      add(5,'工资薪酬',[12400,16900,13700,18300,15500,17100][i],'每月工资');
+      add(6,'居家生活',236.50,'水电与宽带','alipay');
+      add(7,'休闲娱乐',[280,1638,220,930,1160,386][i],'周末出游','wechat');
+      add(8,'餐饮美食',[450,808,518,746,673,591][i],'聚餐','alipay');
+      add(9,'兼职收入',[1600,2500,1360,3200,1700,1350][i],'项目尾款','wechat');
+      add(10,'学习成长',238,'专业书籍','alipay');
+      add(11,'购物消费',269,'运动装备','wechat');
+      add(12,'餐饮美食',138.8,'日料晚餐','alipay');
+      add(14,'休闲娱乐',86,'电影票','wechat');
+      add(16,'购物消费',128.6,'盒马鲜生','alipay');
+      add(17,'交通出行',32.8,'滴滴出行','wechat');
+      add(18,'餐饮美食',24.5,'瑞幸咖啡','alipay');
+      add(19,'餐饮美食',46.8,'美团外卖','wechat');
+      if(i<5)add(24,'餐饮美食',599.9,'下半月餐食','alipay');
+    }
+    return {entries,budgets};
+  }
   function parseCSV(text){const rows=[];let row=[],field='',quoted=false,closed=false;const s=text.replace(/^\uFEFF/,'');for(let i=0;i<s.length;i++){const c=s[i];if(quoted){if(c==='"'){if(s[i+1]==='"'){field+='"';i++;}else{quoted=false;closed=true;}}else field+=c;}else if(c==='"'){if(field||closed)throw Error('CSV 引号格式不正确。');quoted=true;}else if(c===','||c==='\n'||c==='\r'){row.push(field);field='';closed=false;if(c!==','){if(c==='\r'&&s[i+1]==='\n')i++;if(row.some(v=>v.trim()))rows.push(row);row=[];}}else{if(closed)throw Error('CSV 引号后有多余字符。');field+=c;}}if(quoted)throw Error('CSV 中存在未闭合的引号。');if(field||row.length||closed){row.push(field);if(row.some(v=>v.trim()))rows.push(row);}return rows;}
   function importCSV(text){const rows=parseCSV(text);const header=rows.shift()?.map(c=>c.trim());const expected=['日期','类型','分类','金额','备注'];if(!header||expected.some(c=>!header.includes(c)))throw Error('CSV 缺少表头，请使用「日期、类型、分类、金额、备注」。');if(new Set(header).size!==header.length)throw Error('CSV 表头存在重复列，请核对后重试。');
     const extra=['性质','关联账单','待报销','来源','来源编号','来源事件','模板编号','模板月份'];

@@ -56,3 +56,9 @@ test('empty, zero-net and earliest supported months are distinguishable',()=>{
   assert.equal(r.positive,0);
   assert.equal(r.current.expense,0);
 });
+test('daily and through-today totals use the date field even if notes mention another day',()=>{
+  const labelled={entries:[...book.entries,day('x','2024-02-05',306,{note:'2024-02-02 餐费'})]};
+  const rows=I.selectRows(labelled,{month,date:'2024-02-02'});
+  assert.equal(I.totals(rows).expense,700);
+  assert.equal(I.totals(I.selectRows(labelled,{month,through:'2024-02-02'})).expense,-301);
+});

@@ -57,6 +57,21 @@ class PrivacyTests(unittest.TestCase):
         self.assertNotIn('sk-fake', json.dumps(payload))
         self.assertEqual(set(payload), {'configured', 'model', 'source', 'csrfToken'})
 
+    def test_frontend_assets_are_allowed_on_the_local_server(self):
+        import re
+        dist = server.ROOT / 'dist'
+        refs = re.findall(r'(?:href|src)="([^":]+)"', (dist / 'index.html').read_text(encoding='utf-8'))
+        refs.extend(re.findall(r'url\("([^":]+)"\)', (dist / 'styles.css').read_text(encoding='utf-8')))
+        self.assertIn('dashboard.js', refs)
+        self.assertIn('night.svg', refs)
+        for name in set(refs) - {'#overview'}:
+            with self.subTest(asset=name), patch.object(server.http.server.SimpleHTTPRequestHandler, 'do_GET') as serve:
+                self.assertTrue((dist / name).is_file())
+                handler = self.handler()
+                handler.path = '/' + name
+                handler.do_GET()
+                serve.assert_called_once()
+
     def test_private_config_is_not_a_static_asset(self):
         handler = self.handler(); handler.path = '/.local/deepseek.json'
         self.assertEqual(handler.do_GET()[1], 404)

@@ -8,9 +8,10 @@
     if (row.kind === 'transfer') return 'transfer';
     return isRecovery(row) ? 'recovery' : row.type;
   }
-  function selectRows(book, {month, filter = 'all', category = 'all', source = 'all', search = ''}) {
+  function selectRows(book, {month, filter = 'all', category = 'all', source = 'all', search = '', date = '', through = ''}) {
     const query = search.trim().toLowerCase();
     return ledger.forMonth(book, month).filter(row => {
+      if ((date && row.date !== date) || (through && row.date > through)) return false;
       const kind = flow(row);
       if (filter === 'net' ? !['expense', 'recovery'].includes(kind) : filter !== 'all' && filter !== kind) return false;
       if (source !== 'all' && source !== originOf(row)) return false;
